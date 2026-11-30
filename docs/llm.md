@@ -144,7 +144,11 @@ two retry layers:
 2. **Validation retries** (outer): a response whose tool calls name an unknown
    tool or carry invalid arguments (`LLMToolCallValidationError`), or whose
    text fails `output_schema` (`LLMResponseValidationError`), is re-sampled
-   immediately, up to `validation_retries`.
+   immediately, up to `validation_retries`. A response the provider SDK itself
+   fails to parse is re-sampled the same way, as an
+   `LLMResponseValidationError`: output that does not match a schema sent to
+   the provider, or JSON the SDK cannot decode, such as a strict tool call's
+   malformed arguments.
 
 ```python
 from grasp_agents import RetryPolicy

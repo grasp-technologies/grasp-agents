@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import time
@@ -283,12 +284,14 @@ class CloudLLM(LLM):
         mapped = self._map_api_error(err)
         if mapped is not None:
             raise mapped from err
-        if isinstance(err, ValidationError):
-            # Provider-side structured output that did not match the schema.
-            # SDKs validate it outside their own error handling, so it
-            # arrives as a bare pydantic error. Re-sampling the same model is
-            # the recovery, so it must reach the validation-retry layer
-            # rather than the API-retry and fallback layers.
+        if isinstance(err, (ValidationError, json.JSONDecodeError)):
+            # Model output the SDK itself failed to parse: structured output
+            # that did not match the schema, or JSON it could not decode,
+            # such as a strict tool call's malformed arguments. SDKs parse
+            # both outside their own error handling, so they arrive as a bare
+            # pydantic or json error. Re-sampling the same model is the
+            # recovery, so it must reach the validation-retry layer rather
+            # than the API-retry and fallback layers.
             raise LLMResponseValidationError(str(err), output_schema) from err
         raise err
 
