@@ -64,6 +64,11 @@ are optional extras in `pyproject.toml`.
   usage of superseded attempts is kept in `Response.superseded_usage`.
 - **A cut-off stream must not be reported as `completed`.** It raises the typed
   stream-end error.
+- **`OpenAIResponsesLLM` calls `responses.create` only.** The SDK's
+  `responses.parse` and `responses.stream` helpers decode every strict tool
+  call's arguments themselves. A malformed call raises inside the SDK, before
+  `LLM._validate_tool_calls` can re-sample it, and a parsed call carries an
+  SDK-only `parsed_arguments` field into the next request.
 - **Unknown vendor items** round-trip as `UnknownItem` rather than being dropped.
 - **Foreign reasoning.** Reasoning items are tagged with the producing model's
   `native_provider_name` (the vendor, on any platform) and `platform` (`None`

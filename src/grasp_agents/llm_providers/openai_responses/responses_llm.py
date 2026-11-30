@@ -5,11 +5,10 @@ from typing import Any, ClassVar, Literal, cast
 
 from openai import AsyncAzureOpenAI, AsyncOpenAI
 from openai._types import omit  # ruff: ignore[import-private-name]
-from openai.lib.streaming.responses._responses import (
-    AsyncResponseStreamManager,
+from openai.lib._parsing._responses import (  # ruff: ignore[import-private-name]
+    type_to_text_format_param,
 )
 from openai.types.responses import (
-    ParsedResponse,
     Response,
     ResponseIncludable,
     ResponseStreamEvent,
@@ -110,6 +109,32 @@ def _items_after_last_response(
             break
         start = i
     return api_input[start:]
+
+
+def _to_create_settings(
+    api_llm_settings: Mapping[str, Any], output_schema: type | None
+) -> dict[str, Any]:
+    """
+    The settings as ``responses.create`` takes them: ``output_schema`` as the
+    strict ``text.format``, and the ``verbosity`` setting as ``text.verbosity``.
+
+    Requests go through ``responses.create``, never the SDK's ``parse`` /
+    ``stream`` helpers: those also ``json.loads`` every strict tool call's
+    arguments, and a malformed one raises from inside the SDK before
+    ``_validate_tool_calls`` can re-sample it.
+    """
+    settings = dict(api_llm_settings)
+    text = dict(settings.get("text") or {})
+    verbosity = settings.pop("verbosity", None)
+    if verbosity is not None:
+        text.setdefault("verbosity", verbosity)
+    if output_schema is not None:
+        if "format" in text:
+            raise TypeError("Cannot combine text.format with an output schema")
+        text["format"] = type_to_text_format_param(output_schema)
+    if text:
+        settings["text"] = text
+    return settings
 
 
 VerbosityLevel = Literal["low", "medium", "high"]
@@ -298,11 +323,7 @@ class OpenAIResponsesLLM(CloudLLM):
         previous_response_id: str | None = None,
         conversation: ResponsesConversation | None = None,
         **api_llm_settings: Any,
-    ) -> ParsedResponse[Any] | Response:
-        tools = api_tools or omit
-        tool_choice = api_tool_choice or omit
-        text_format = api_output_schema or omit
-
+    ) -> Response:
         # With server-held prior turns (a previous response or a conversation),
         # only the items postdating the model's last output may be sent.
         input_items = (
@@ -311,26 +332,15 @@ class OpenAIResponsesLLM(CloudLLM):
             else api_input
         )
 
-        if self.apply_output_schema_via_provider:
-            return await self.client.responses.parse(  # type: ignore[reportUnknownVariableType]
-                text_format=text_format,
-                model=self.model_name,
-                input=input_items,
-                tools=tools,
-                tool_choice=tool_choice,
-                previous_response_id=previous_response_id or omit,
-                conversation=conversation or omit,
-                **api_llm_settings,
-            )
         return await self.client.responses.create(
             model=self.model_name,
             input=input_items,
             stream=False,
-            tools=tools,
-            tool_choice=tool_choice,
+            tools=api_tools or omit,
+            tool_choice=api_tool_choice or omit,
             previous_response_id=previous_response_id or omit,
             conversation=conversation or omit,
-            **api_llm_settings,
+            **_to_create_settings(api_llm_settings, api_output_schema),
         )
 
     async def _get_api_stream(
@@ -359,20 +369,18 @@ class OpenAIResponsesLLM(CloudLLM):
             _api_llm_settings["stream_options"] = so
 
         async def iterator() -> AsyncIterator[ResponseStreamEvent]:
-            stream_manager: AsyncResponseStreamManager[Any] = (
-                self.client.responses.stream(
-                    model=self.model_name,
-                    input=input_items,
-                    tool_choice=api_tool_choice or omit,
-                    tools=api_tools or omit,
-                    text_format=api_output_schema or omit,
-                    previous_response_id=previous_response_id or omit,
-                    conversation=conversation or omit,
-                    **_api_llm_settings,
-                )
+            stream = await self.client.responses.create(
+                model=self.model_name,
+                input=input_items,
+                stream=True,
+                tool_choice=api_tool_choice or omit,
+                tools=api_tools or omit,
+                previous_response_id=previous_response_id or omit,
+                conversation=conversation or omit,
+                **_to_create_settings(_api_llm_settings, api_output_schema),
             )
 
-            async with stream_manager as stream:
+            async with stream:
                 async for response_event in stream:
                     yield response_event
 

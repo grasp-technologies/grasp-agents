@@ -128,6 +128,13 @@ provider (this also turns on `apply_tool_call_schema_via_provider`). With
 provider's strict form (OpenAI strict JSON schema, Anthropic `strict=True`
 with `transform_schema`, Gemini `VALIDATED` function-calling mode).
 
+`OpenAIResponsesLLM` sends the output schema as a strict `text.format`, next
+to any other `text` settings, and raises `TypeError` when a `text.format`
+setting is given together with an output schema. Its `verbosity` setting goes
+out as `text.verbosity`. A strict schema does not replace validation: a tool
+call whose arguments are not valid JSON is re-sampled like any other invalid
+call (see the generation pipeline below).
+
 **Provider-native web search** is a setting: `web_search` (Responses,
 Anthropic), `web_fetch` (Anthropic), `google_search` / `url_context` (Gemini).
 Calls surface as `WebSearchCallItem`s.
