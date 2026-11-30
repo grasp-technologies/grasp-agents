@@ -128,13 +128,6 @@ provider (this also turns on `apply_tool_call_schema_via_provider`). With
 provider's strict form (OpenAI strict JSON schema, Anthropic `strict=True`
 with `transform_schema`, Gemini `VALIDATED` function-calling mode).
 
-`OpenAIResponsesLLM` sends the output schema as a strict `text.format`, next
-to any other `text` settings, and raises `TypeError` when a `text.format`
-setting is given together with an output schema. Its `verbosity` setting goes
-out as `text.verbosity`. A strict schema does not replace validation: a tool
-call whose arguments are not valid JSON is re-sampled like any other invalid
-call (see the generation pipeline below).
-
 **Provider-native web search** is a setting: `web_search` (Responses,
 Anthropic), `web_fetch` (Anthropic), `google_search` / `url_context` (Gemini).
 Calls surface as `WebSearchCallItem`s.
@@ -151,7 +144,11 @@ two retry layers:
 2. **Validation retries** (outer): a response whose tool calls name an unknown
    tool or carry invalid arguments (`LLMToolCallValidationError`), or whose
    text fails `output_schema` (`LLMResponseValidationError`), is re-sampled
-   immediately, up to `validation_retries`.
+   immediately, up to `validation_retries`. A response the provider SDK itself
+   fails to parse is re-sampled the same way, as an
+   `LLMResponseValidationError`: output that does not match a schema sent to
+   the provider, or JSON the SDK cannot decode, such as a strict tool call's
+   malformed arguments.
 
 ```python
 from grasp_agents import RetryPolicy

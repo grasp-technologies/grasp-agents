@@ -1,9 +1,10 @@
 """
 Provider-side structured-output parse failures.
 
-Provider SDKs validate the caller's output schema outside their own error
-handling, so a mismatch arrives as a bare ``pydantic.ValidationError``
-rather than an SDK error type. Re-sampling the same model is the recovery,
+Provider SDKs validate the caller's output schema, and decode a strict tool
+call's arguments, outside their own error handling. A mismatch arrives as a
+bare ``pydantic.ValidationError``, and malformed arguments as a bare
+``json.JSONDecodeError``. Re-sampling the same model is the recovery,
 so it has to reach the validation-retry layer — not the API-retry and
 fallback layers, which would burn the retry budget and swap models over a
 re-rollable generation failure.
@@ -11,6 +12,7 @@ re-rollable generation failure.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -44,6 +46,14 @@ def _parse_failure() -> ValidationError:
     except ValidationError as err:
         return err
     raise AssertionError("expected a ValidationError")
+
+
+def _decode_failure() -> json.JSONDecodeError:
+    try:
+        json.loads('{"n": 1')
+    except json.JSONDecodeError as err:
+        return err
+    raise AssertionError("expected a JSONDecodeError")
 
 
 @dataclass(frozen=True)
@@ -113,6 +123,20 @@ class TestParseFailureRoutesToValidationRetries:
             await llm.generate_response(_USER_MSG, output_schema=_Schema)
 
         assert llm.attempts == 3  # initial + 2 validation retries
+
+    @pytest.mark.asyncio
+    async def test_undecodable_tool_arguments_are_resampled(self) -> None:
+        llm = RealMapperCloudLLM(
+            model_name="primary",
+            retry_policy=_VALIDATION_ONLY,
+            raw_error=_decode_failure(),
+        )
+
+        with pytest.raises(LLMResponseValidationError) as excinfo:
+            await llm.generate_response(_USER_MSG)
+
+        assert isinstance(excinfo.value.__cause__, json.JSONDecodeError)
+        assert llm.attempts == 3
 
     @pytest.mark.asyncio
     async def test_parse_failure_does_not_swap_models(self) -> None:
