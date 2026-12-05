@@ -210,7 +210,7 @@ The primary path is decorator hooks on an `LLMAgent` instance. Subclassing with
 ```python
 @agent.add_initial_context_builder   # system prompt + leading messages (ephemeral, single slot)
 @agent.add_input_content_builder     # typed args → input content (single slot)
-@agent.add_output_parser             # LLM text → typed output (single slot)
+@agent.add_output_parser             # LLM text → typed output (sync or async; single slot)
 @agent.add_final_answer_extractor    # decide when a turn's output is final (single slot)
 @agent.add_view_projector            # per-turn model-facing view of the log (stacks)
 @agent.set_compaction_summarizer     # write compaction summaries instead of the model (single slot)

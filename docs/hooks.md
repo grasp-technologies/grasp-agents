@@ -22,7 +22,7 @@ means a later registration replaces the earlier one.
 | `set_compaction_summarizer` | `CompactionSummarizer(*, agent_ctx, ctx) -> str` (async; writes compaction summaries in place of the agent's model; needs `enable_compaction=True`) | single | — |
 | `add_initial_context_builder` | `InitialContextBuilder(messages, *, exec_id) -> Sequence[InputItem]` | single | `build_initial_context_impl` |
 | `add_input_content_builder` | `InputContentBuilder(in_args, *, exec_id) -> Content` | single | `build_input_content_impl` |
-| `add_output_parser` | `OutputParser(final_answer, *, in_args=None, exec_id) -> OutT` | single | `parse_output_impl` |
+| `add_output_parser` | `OutputParser(final_answer, *, in_args=None, exec_id) -> OutT \| Awaitable[OutT]` (sync or async) | single | `parse_output_impl` |
 | `add_final_answer_extractor` | `FinalAnswerExtractor(*, exec_id, **kwargs) -> str \| None` | single | `extract_final_answer_impl` |
 | `add_tool_input_converter(tool_name)` | `ToolInputConverter(llm_args, *, exec_id) -> BaseModel` | one per tool name | — |
 | `add_tool_output_converter(tool_name)` | `ToolOutputConverter(tool_output, *, exec_id) -> str \| list[ToolOutputPart]` | one per tool name | — |
@@ -86,7 +86,10 @@ receives the previous one's output. The result is never persisted. A
 
 - `add_output_parser` replaces `parse_output_impl`. On a tool-free agent whose
   `llm_output_schema` defaulted to `out_type`, registering a parser also clears
-  that default schema.
+  that default schema. The parser, or a `parse_output_impl` override, may be
+  `async def` (for example to load documents the answer refers to); the agent
+  awaits its result. `agent.parse_output(final_answer, exec_id=...)` runs the
+  same parse outside a run and is async.
 - `add_final_answer_extractor` decides when a response is the final answer
   (`None` = keep going). It is called with `response=`, `exec_id=` and, on the
   normal path, `turn=`.

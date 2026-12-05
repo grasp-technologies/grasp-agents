@@ -27,7 +27,7 @@ Processor Hooks:
     WorkflowLoopTerminator — determines when a looped workflow exits
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel
@@ -237,13 +237,20 @@ class InitialContextBuilder(Protocol):
 
 
 class OutputParser[InT, OutT](Protocol):
+    """
+    Parse the agent's final answer into its typed output.
+
+    May be sync or async: the agent awaits the result when it is awaitable.
+    Single-slot (``@agent.add_output_parser``).
+    """
+
     def __call__(
         self,
         final_answer: str,
         *,
         in_args: InT | None = None,
         exec_id: str,
-    ) -> OutT: ...
+    ) -> OutT | Awaitable[OutT]: ...
 
 
 # --- Processor Hooks ---

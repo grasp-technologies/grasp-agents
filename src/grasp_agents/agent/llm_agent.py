@@ -1,7 +1,8 @@
 import asyncio
+import inspect
 import logging
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from copy import deepcopy
 from pathlib import Path
@@ -1372,7 +1373,7 @@ class LLMAgent[InT, OutT, CtxT](
         )
 
     @final
-    def parse_output(
+    async def parse_output(
         self,
         final_answer: str,
         *,
@@ -1380,11 +1381,14 @@ class LLMAgent[InT, OutT, CtxT](
         exec_id: str,
     ) -> OutT:
         if is_method_overridden("parse_output_impl", self, LLMAgent[Any, Any, Any]):
-            return self.parse_output_impl(
+            output = self.parse_output_impl(
                 final_answer,
                 in_args=in_args,
                 exec_id=exec_id,
             )
+            if inspect.isawaitable(output):
+                return await output
+            return output
 
         return self.parse_output_default(final_answer)
 
@@ -1656,7 +1660,9 @@ class LLMAgent[InT, OutT, CtxT](
 
         # Resuming an already-completed step: replay the cached output.
         if resumes_step and checkpoint is not None and checkpoint.output is not None:
-            output = self.parse_output(checkpoint.output, in_args=inp, exec_id=exec_id)
+            output = await self.parse_output(
+                checkpoint.output, in_args=inp, exec_id=exec_id
+            )
             yield ProcPayloadOutEvent(data=output, source=self.name, exec_id=exec_id)
             return
 
@@ -1733,7 +1739,7 @@ class LLMAgent[InT, OutT, CtxT](
             )
 
             assert self._loop.final_answer is not None
-            output = self.parse_output(
+            output = await self.parse_output(
                 self._loop.final_answer, in_args=inp, exec_id=exec_id
             )
 
@@ -1936,7 +1942,7 @@ class LLMAgent[InT, OutT, CtxT](
         *,
         in_args: InT | None = None,
         exec_id: str,
-    ) -> OutT:
+    ) -> OutT | Awaitable[OutT]:
         raise NotImplementedError
 
     def build_input_content_impl(self, in_args: InT, *, exec_id: str) -> Content:
