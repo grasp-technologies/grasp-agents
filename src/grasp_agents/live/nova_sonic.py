@@ -187,13 +187,18 @@ class NovaSonicSession:
     async def events(self) -> AsyncIterator[LiveEvent]:
         """
         The model's speech, interruptions and completed turns, until the
-        stream closes. A stream error raises ``RuntimeError``.
+        stream closes. Stream errors propagate as the Bedrock SDK raises them:
+        its service exceptions (``ThrottlingException``,
+        ``ModelStreamErrorException`` and the like), or ``OSError`` for a broken
+        connection.
         """
         _, output = await self._require_stream().await_output()
         async for chunk in output:
-            if not isinstance(chunk, InvokeModelWithBidirectionalStreamOutputChunk):
-                raise RuntimeError(f"Nova Sonic stream failed: {chunk!r}")  # ruff: ignore[type-check-without-type-error]
-            if chunk.value.bytes_ is None:
+            # The SDK raises the error variants itself; only chunks carry events.
+            if (
+                not isinstance(chunk, InvokeModelWithBidirectionalStreamOutputChunk)
+                or chunk.value.bytes_ is None
+            ):
                 continue
             payload: dict[str, Any] = json.loads(chunk.value.bytes_)
             for event in self._parser.parse(payload.get("event", {})):

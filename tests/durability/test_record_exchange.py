@@ -38,9 +38,7 @@ class _HeadSaveFailsStore(InMemoryCheckpointStore):
 @pytest.mark.asyncio
 async def test_recorded_exchange_is_a_completed_step_the_next_run_sees() -> None:
     store = InMemoryCheckpointStore()
-    agent, _ = _make_agent(
-        [_text_response("a0"), _text_response("a2")], session_key="s1", store=store
-    )
+    agent, _ = _make_agent([_text_response("a0")], session_key="s1", store=store)
     await agent.run("q0", step=0)
 
     await agent.record_exchange("q1", "a1", step=1)
@@ -57,6 +55,22 @@ async def test_recorded_exchange_is_a_completed_step_the_next_run_sees() -> None
     result = await cold.run("q2", step=2)
     assert result.payloads[0] == "a2"
     assert _texts(cold.transcript.messages) == ["q0", "a0", "q1", "a1", "q2", "a2"]
+
+
+@pytest.mark.asyncio
+async def test_recording_the_head_step_again_is_a_no_op() -> None:
+    store = InMemoryCheckpointStore()
+    agent, _ = _make_agent([_text_response("a0")], session_key="s1", store=store)
+    await agent.run("q0", step=0)
+    await agent.record_exchange("q1", "a1", step=1)
+
+    redelivered, _ = _make_agent([], session_key="s1", store=store)
+    await redelivered.record_exchange("q1", "a1", step=1)
+
+    head = await load_agent_checkpoint(store, _KEY)
+    assert head is not None
+    assert _texts(head.messages) == ["q0", "a0", "q1", "a1"]
+    assert _texts(redelivered.transcript.messages) == ["q0", "a0", "q1", "a1"]
 
 
 @pytest.mark.asyncio
@@ -79,7 +93,7 @@ async def test_rollback_works_across_a_recorded_exchange() -> None:
 
 
 @pytest.mark.asyncio
-async def test_failed_save_leaves_no_partial_step() -> None:
+async def test_failed_save_stores_no_partial_step() -> None:
     store = _HeadSaveFailsStore()
     agent, _ = _make_agent([_text_response("a0")], session_key="s1", store=store)
     await agent.run("q0", step=0)

@@ -66,7 +66,7 @@ Turn detection and barge-in are the model's own. `endpointing_sensitivity`
 
 To record a live turn in an agent's history, so a later text run continues
 the same conversation, use `LLMAgent.record_exchange` (see
-[Durability](durability.md)).
+[Rollback](rollback.md) and [Context window](context-window.md)).
 
 ## Credentials
 
@@ -80,8 +80,10 @@ SDK. Pass a configured `BedrockRuntimeClient` as `client` for anything else.
 - Audio in is 16 kHz, 16-bit, mono PCM; audio out is 24 kHz, 16-bit, mono PCM.
 - A turn is built from the model's FINAL transcripts only; speculative
   previews never reach `LiveTurn`.
-- `events()` ends when the stream closes and raises `RuntimeError` when the
-  stream reports an error.
+- `events()` ends when the stream closes. Stream errors propagate as the
+  Bedrock SDK raises them: its service exceptions (`ThrottlingException`,
+  `ModelStreamErrorException` and the like), or `OSError` for a broken
+  connection.
 - `history` must alternate user and assistant text, starting with the user;
   `LiveTurn` pairs keep it that way.
 - One consumer reads `events()`; `send_audio` / `send_text` may run
@@ -96,4 +98,4 @@ SDK. Pass a configured `BedrockRuntimeClient` as `client` for anything else.
   token totals are only logged when the session closes.
 - The bidirectional stream needs HTTP/2 to the Bedrock runtime endpoint;
   proxies that only tunnel HTTP/1.1 cannot carry it.
-- One provider; there is no provider-neutral session base class yet.
+- One provider: Amazon Nova Sonic.

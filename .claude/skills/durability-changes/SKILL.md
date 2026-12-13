@@ -14,7 +14,7 @@ violations. Before editing, read the relevant pages: `docs/durability.md`,
 
 1. **The log is append-only and has one writer.** Every transcript write goes through
    `ContextWindowManager` (`agent_ctx.cw`) or `LLMAgent.reset_transcript()` /
-   `replace_transcript()`. Never mutate a message in place: in-place edits are not
+   `replace_transcript()` / `record_exchange()`. Never mutate a message in place: in-place edits are not
    re-persisted. Replace the message instead.
 2. **Surgery repairs derived state in the same step.** Truncating or replacing
    the log also fixes folds and the usage anchor.

@@ -23,7 +23,7 @@ A **step** is one delivery to an agent, identified by an integer. Before a step'
 - A chat delivery (`run("text")` with no `step`) auto-mints the next step, so every human turn is an anchor.
 - A resident's inbox message from the human sender (`"user"`) is an anchor; peer messages are not.
 - Typed-args deliveries (`run(in_args=...)`, sub-agents, workflow nodes) stay unstepped unless the caller passes `step=`.
-- `record_exchange(user_text, assistant_text, step=n)` records a turn that happened outside the agent as completed step `n`: it archives the boundary, appends the user input (through the input attachments) and the assistant answer, and checkpoints the head as `AFTER_FINAL_ANSWER`. Only valid between runs.
+- `record_exchange(user_text, assistant_text, step=n)` records a turn that happened outside the agent as completed step `n`: it archives the boundary, appends the user input (through the input attachments) and the assistant answer, and checkpoints the head as `AFTER_FINAL_ANSWER`. Like `run`, it treats `step` as a dedup key: on a cold start whose stored head is step `n`, completed, it changes nothing. Only valid between runs.
 
 ```python
 await agent.run("Draft the intro")      # step 1

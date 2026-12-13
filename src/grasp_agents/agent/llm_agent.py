@@ -673,7 +673,6 @@ class LLMAgent[InT, OutT, CtxT](
         assistant_text: str,
         *,
         step: int,
-        exec_id: str = "record_exchange",
     ) -> None:
         """
         Record a turn that took place outside this agent (for example in a live
@@ -683,6 +682,9 @@ class LLMAgent[InT, OutT, CtxT](
         boundary like any delivered step, the head is checkpointed as a
         completed turn, and the next run sees the exchange in its history.
 
+        As with ``run``, ``step`` is a dedup key: on a cold start whose stored
+        head is ``step`` already completed, the call changes nothing.
+
         Only valid between runs.
         """
         if self._run_active:
@@ -690,9 +692,17 @@ class LLMAgent[InT, OutT, CtxT](
                 f"Agent {self.name!r} is mid-run; record_exchange is only valid "
                 "between runs."
             )
+        exec_id = "record_exchange"
         self._run_active = True
         try:
-            await self.load_checkpoint(exec_id=exec_id)
+            checkpoint = await self.load_checkpoint(exec_id=exec_id)
+            if (
+                checkpoint is not None
+                and checkpoint.current.step == step
+                and checkpoint.location is AgentCheckpointLocation.AFTER_FINAL_ANSWER
+            ):
+                return
+            self._current_input_source = None
             self._step = step
             await self._start_step(user_text, inp=None, exec_id=exec_id)
             self._agent_ctx.cw.add_messages(
