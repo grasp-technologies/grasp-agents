@@ -28,6 +28,8 @@ agent.reset_transcript()                 # start a fresh conversation
 agent.replace_transcript(seed_messages)  # seed history from outside the store
 ```
 
+- To add one turn that happened outside the agent (a live speech session, another channel) without losing rollback boundaries, use `await agent.record_exchange(user_text, assistant_text, step=n)`. It appends the pair as completed step `n`; see [Rollback](rollback.md).
+
 - `LLMAgent(reset_transcript_on_run=True)` clears the log at the start of every new step (not on resume).
 
 ## The initial context
@@ -135,7 +137,7 @@ A tool's `max_inline_result_chars` caps how much of each result enters the log. 
 ## Contracts
 
 1. The log only grows or is truncated from the end; it is never compacted or edited in place (`ContextWindowManager`). Replace messages, never mutate a persisted message: in-place edits are not re-persisted (`AgentCheckpointPersistMixin._serialize_agent_checkpoint`).
-2. All log writes go through `ContextWindowManager` or `LLMAgent.reset_transcript` / `replace_transcript` (`LLMAgentTranscript` exposes no mutators).
+2. All log writes go through `ContextWindowManager` or `LLMAgent.reset_transcript` / `replace_transcript` / `record_exchange` (`LLMAgentTranscript` exposes no mutators).
 3. Truncate and replace repair folds and the usage anchor in the same step (`truncate_transcript`, `replace_transcript`).
 4. The initial context is ephemeral: composed at every run entry, never persisted (`LLMAgent._process_stream_body`).
 5. Projectors must be deterministic over `(log, folds)`: the view is re-derived every turn, on resume and after rollback, and nothing but folds persists (`hooks.ViewProjector`).

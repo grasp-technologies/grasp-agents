@@ -68,7 +68,7 @@ Keys are `"<session_key>/<kind>[/<path>]"`, with kinds `agent`, `workflow`, `par
 |---|---|
 | `AFTER_INPUT` | At turn 0 of a new step, whenever a run starts with the log ending in input, and after any turn boundary that appended inbox mail or task notes or recorded a compaction fold — always before the model responds. |
 | `AFTER_TOOL_RESULT` | After each tool round. |
-| `AFTER_FINAL_ANSWER` | When the run ends with an answer (own or forced; `stop_reason` says which). |
+| `AFTER_FINAL_ANSWER` | When the run ends with an answer (own or forced; `stop_reason` says which), and when `record_exchange` records a turn that happened outside the agent. |
 | `AFTER_RESIDENT_ANSWER` | When a resident answers one inbox message. |
 | `ROLLING_BACK`, `ROLLED_BACK` | Only by [rollback](rollback.md). |
 

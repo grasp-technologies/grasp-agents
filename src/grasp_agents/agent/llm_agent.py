@@ -70,7 +70,7 @@ from grasp_agents.skills.injection import make_skills_section
 from grasp_agents.skills.types import SkillFilter
 from grasp_agents.telemetry import SpanKind
 from grasp_agents.tools.base import BaseTool
-from grasp_agents.types.content import Content, InputImage
+from grasp_agents.types.content import Content, InputImage, OutputMessageText
 from grasp_agents.types.errors import ProcInputValidationError
 from grasp_agents.types.events import (
     Event,
@@ -80,7 +80,12 @@ from grasp_agents.types.events import (
     UserMessageEvent,
 )
 from grasp_agents.types.io import LLMPrompt, ProcName
-from grasp_agents.types.items import FunctionToolCallItem, InputItem, InputMessageItem
+from grasp_agents.types.items import (
+    FunctionToolCallItem,
+    InputItem,
+    InputMessageItem,
+    OutputMessageItem,
+)
 from grasp_agents.types.message import USER_SENDER
 from grasp_agents.types.response import Response
 from grasp_agents.utils.callbacks import is_method_overridden
@@ -661,6 +666,50 @@ class LLMAgent[InT, OutT, CtxT](
         self._agent_ctx.drop_orphaned_effects()
         self._step_watermarks = []
         self._invalidate_log_state()
+
+    async def record_exchange(
+        self,
+        user_text: str,
+        assistant_text: str,
+        *,
+        step: int,
+        exec_id: str = "record_exchange",
+    ) -> None:
+        """
+        Record a turn that took place outside this agent (for example in a live
+        speech session) as completed step ``step``: ``user_text`` is delivered
+        as the step's input, through the input attachments as a run would, and
+        ``assistant_text`` becomes its final answer. The step gets a rollback
+        boundary like any delivered step, the head is checkpointed as a
+        completed turn, and the next run sees the exchange in its history.
+
+        Only valid between runs.
+        """
+        if self._run_active:
+            raise RuntimeError(
+                f"Agent {self.name!r} is mid-run; record_exchange is only valid "
+                "between runs."
+            )
+        self._run_active = True
+        try:
+            await self.load_checkpoint(exec_id=exec_id)
+            self._step = step
+            await self._start_step(user_text, inp=None, exec_id=exec_id)
+            self._agent_ctx.cw.add_messages(
+                [
+                    OutputMessageItem(
+                        status="completed",
+                        content=[OutputMessageText(text=assistant_text)],
+                    )
+                ]
+            )
+            await self.save_checkpoint(
+                output=assistant_text,
+                location=AgentCheckpointLocation.AFTER_FINAL_ANSWER,
+                stop_reason=StopReason.FINAL_ANSWER,
+            )
+        finally:
+            self._run_active = False
 
     async def aclose(self) -> None:
         """
