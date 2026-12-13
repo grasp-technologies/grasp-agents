@@ -35,6 +35,7 @@ Start with [Concepts](concepts.md).
 | Page | Covers |
 |---|---|
 | [MCP](mcp.md) | MCP client: tools, resources, prompts |
+| [Live speech sessions](live.md) | Experimental speech-to-speech sessions (Amazon Nova Sonic) |
 | [Skills](skills.md) | `SKILL.md` format, loading and invocation |
 | [Memory](memory.md) | Cross-session memory directory, its type taxonomy, and relevance selection |
 | [Security](security.md) | Trust model, untrusted-content fencing, secret handling |

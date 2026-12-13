@@ -29,6 +29,7 @@
         "IMDS",
         "inlines",
         "linkify",
+        "lpcm",
         "ungated",
         "unheld",
         "unsuffixed",

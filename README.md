@@ -161,6 +161,7 @@ uv add grasp_agents          # or: pip install grasp_agents
 | `grasp_agents[e2b]` | Remote E2B sandbox backend |
 | `grasp_agents[tui]` | Textual terminal UI |
 | `grasp_agents[phoenix]` | Phoenix / OpenLLMetry tracing |
+| `grasp_agents[nova-sonic]` | Live speech sessions with Amazon Nova Sonic (experimental) |
 
 API keys are read from the environment. The same models are also reachable
 through AWS Bedrock, Google Vertex AI, and Azure OpenAI — see
@@ -367,6 +368,7 @@ src/grasp_agents/
   memory/           cross-session memory provider + relevance selection
   skills/           skills registry + injection + load_skill
   mcp/              MCP client (tools + resources + prompts)
+  live/             live speech-to-speech sessions (experimental)
   durability/       CheckpointStore, resume, task records, session history
   evals/            datasets, scorers, judges, runner (`grasp-evals` CLI)
   types/            pure data: content, events, items, response, packet, errors

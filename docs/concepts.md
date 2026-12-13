@@ -70,6 +70,7 @@ calls.
 | Manager and workers | `.as_tool()` on any agent or processor | [Orchestration](orchestration.md) |
 | Dynamic multi-agent graphs | `Runner` + per-payload routing (`add_recipient_selector`) | [Orchestration](orchestration.md) |
 | Resident peer agents (experimental) | `grasp_agents.agent_team` | [Orchestration](orchestration.md) |
+| Live speech conversations (experimental) | `grasp_agents.live` | [Live speech sessions](live.md) |
 
 Any of these can be wrapped as a tool for another agent, and any can run
 inside a `with SessionContext(...)` block that supplies shared state, stores,
@@ -108,7 +109,7 @@ print(result.payloads[0].confidence)
 | Composition | `workflow/`, `runner/`, `runtime/`, `agent_team/` (experimental) | — |
 | Tools | `tools/` (function tools, agent-as-tool, shell, code, notebooks, files) | `code-exec`, `notebook-edit`, `notebook` |
 | Storage and execution | `file_backend/`, `sandbox/` (local, Seatbelt, srt, E2B) | `e2b` |
-| Capabilities | `memory/`, `skills/`, `mcp/` | `mcp` |
+| Capabilities | `memory/`, `skills/`, `mcp/`, `live/` (experimental) | `mcp`, `nova-sonic` |
 | Durability | `durability/`, `inbox.py`, `mailbox.py` | — |
 | Quality and operations | `evals/` (+ `grasp-evals` CLI), `telemetry/`, `usage_tracker.py` | `phoenix` |
 | UI | `ui/` (Rich `EventConsole`; Textual app) | `tui` |

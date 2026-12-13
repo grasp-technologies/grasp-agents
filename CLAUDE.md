@@ -89,8 +89,8 @@ See the `dev-checks`, `writing-tests` and `release` skills for details.
 ## Test layout & conventions
 
 `tests/` mirrors `src/grasp_agents/`, with one subdir per subpackage (`agent`,
-`agent_team`, `context`, `durability`, `evals`, `file_backend`, `llm`, `mcp`,
-`memory`, `orchestration`, `processors`, `runtime`, `sandbox`, `skills`,
+`agent_team`, `context`, `durability`, `evals`, `file_backend`, `live`, `llm`,
+`mcp`, `memory`, `orchestration`, `processors`, `runtime`, `sandbox`, `skills`,
 `telemetry`, `tools`, `tui`) plus the provider dirs and `integration/`. Put a
 new test in the matching subdir, name files by subsystem, and keep history out
 of test docstrings.
@@ -165,6 +165,7 @@ Processor[InT, OutT, CtxT]           # generic computation unit with routing
   └─ WorkflowProcessor[...]          # SequentialWorkflow / LoopedWorkflow
 Runner                               # multi-agent graph over an EventBus (not a Processor)
 AgentTeam (experimental)             # resident peer agents with mailboxes (not a Processor)
+NovaSonicSession (experimental)      # live speech-to-speech connection (not a Processor)
 ```
 
 Routing is dynamic: a processor picks downstream recipients per payload via
@@ -175,7 +176,7 @@ Routing is dynamic: a processor picks downstream recipients per payload via
 
 | Component | Location | Purpose |
 |---|---|---|
-| `LLMAgent` | `agent/llm_agent.py` | Agent = LLM + tools + loop. Owns the session-scoped lifecycle (shells, kernels and background tasks survive runs; released by `aclose()` / `async with`), checkpoint save/load and step rollback |
+| `LLMAgent` | `agent/llm_agent.py` | Agent = LLM + tools + loop. Owns the session-scoped lifecycle (shells, kernels and background tasks survive runs; released by `aclose()` / `async with`), checkpoint save/load, step rollback, and `record_exchange` for turns that happened outside the agent |
 | `AgentLoop` | `agent/agent_loop.py`, `agent/loop_state.py` | Per-run executor: PRE-ACT/ACT/JUDGE phases, pure `decide_next_step` → `NextStep*` ADT, `max_turns` / `run_timeout` / per-tool timeouts, forced final answer, dangling-call closure, parking on background tasks or inbox |
 | `ContextWindowManager` | `agent/context_window.py` | Sole writer of the transcript log; per-turn view projection, folds, token budget, compaction. Reached as `agent_ctx.cw`; `agent.transcript` is a read-only view; `agent.reset_transcript()` / `replace_transcript()` for callers |
 | `AgentContext` | `agent/agent_context.py` | Per-agent session state (cw, tools, file-edit state, background tasks, inbox, deferred-effects outbox, kernel/shell holders). Passed to each tool call as a per-call copy (`for_tool_call`), which keeps tools stateless. Tools defer durable writes with `defer_effect` |
@@ -193,6 +194,7 @@ Routing is dynamic: a processor picks downstream recipients per payload via
 | Providers | `llm_providers/` | `OpenAIResponsesLLM`, `OpenAILLM` (Chat Completions), `AnthropicLLM`, `GeminiLLM`, `LiteLLM`; each with its own converters; import from `grasp_agents.llm_providers` |
 | Composition | `processors/`, `workflow/`, `runner/`, `runtime/`, `agent_team/` | `Processor`, `ParallelProcessor`, workflows, `Runner` + `EventBus` (on the `runtime` actor driver), experimental `AgentTeam` |
 | Capabilities | `memory/`, `skills/`, `mcp/` | Memdir + relevance selection; `SKILL.md` skills; MCP client (tools, resources, prompts) |
+| Live speech sessions (experimental) | `live/` (`events.py`, `nova_sonic.py`) | `NovaSonicSession`: one bidirectional Bedrock stream; audio in, speech / interruptions / finished `LiveTurn`s out (`[nova-sonic]` extra) |
 | Data types | `types/` | Pure data: items, events, content, response, packet, folds, errors, recovery hints |
 | Hook Protocols | `hooks.py`, `selector.py` | Signatures for every `add_*` hook |
 | Evals | `evals/` | Datasets, scorers, judges, runner, compare/pairwise, Phoenix; `grasp-evals` CLI |
@@ -238,8 +240,9 @@ agent.add_system_prompt_section(...) / agent.add_input_attachment(...)
   released only by `aclose()`.
 - **Tools are stateless.** All per-agent state arrives as `agent_ctx` per call.
 - **The log is append-only, with one writer.** Write through `agent_ctx.cw` or
-  `agent.reset_transcript()` / `replace_transcript()`. Never mutate messages in
-  place. Compaction changes only the view. See `docs/context-window.md`.
+  `agent.reset_transcript()` / `replace_transcript()` / `record_exchange()`.
+  Never mutate messages in place. Compaction changes only the view. See
+  `docs/context-window.md`.
 - **The initial context is ephemeral.** The system prompt and leading messages are rebuilt
   every step and never persisted.
 - **Checkpoints are written only at closed boundaries.** Input is durable before
