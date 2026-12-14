@@ -429,6 +429,7 @@ def _handle_span_input(
                 },
                 default=str,
                 indent=2,
+                ensure_ascii=False,
             )
             span.set_attribute(ATTR_ENTITY_INPUT, _truncate_if_needed(json_input))
     except (TypeError, ValueError, RecursionError) as e:
@@ -451,6 +452,7 @@ def _handle_span_output(
                 _to_plain(res, exclude_fields=exclude_fields),
                 default=str,
                 indent=2,
+                ensure_ascii=False,
             )
             span.set_attribute(ATTR_ENTITY_OUTPUT, _truncate_if_needed(json_output))
     except (TypeError, ValueError, RecursionError) as e:

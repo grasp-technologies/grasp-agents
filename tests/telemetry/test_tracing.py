@@ -510,6 +510,19 @@ class TestSpanAttributes:
         assert "5" in str(attrs[ATTR_ENTITY_INPUT])
         assert "10" in str(attrs[ATTR_ENTITY_OUTPUT])
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_non_ascii_text_recorded_as_written(self) -> None:
+        @traced(name="echo")
+        async def echo(text: str) -> str:
+            return text
+
+        await echo("课程")
+
+        spans = _exporter.get_finished_spans()
+        attrs = spans[0].attributes or {}
+        assert "课程" in str(attrs[ATTR_ENTITY_INPUT])
+        assert "课程" in str(attrs[ATTR_ENTITY_OUTPUT])
+
 
 # ========================================================================= #
 #  Span naming                                                               #
