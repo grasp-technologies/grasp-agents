@@ -29,10 +29,10 @@ from grasp_agents.telemetry import (
 )
 from grasp_agents.telemetry.decorators import (
     _SUPPRESS_INSTRUMENTATION_KEY,
-    ATTR_ENTITY_INPUT,
     ATTR_ENTITY_NAME,
-    ATTR_ENTITY_OUTPUT,
     ATTR_FAILED_ATTEMPTS,
+    ATTR_OI_INPUT_VALUE,
+    ATTR_OI_OUTPUT_VALUE,
     ATTR_OI_SPAN_KIND,
     ATTR_SPAN_KIND,
     ATTR_WORKFLOW_NAME,
@@ -164,7 +164,7 @@ class TestSyncGenerator:
         assert len(spans) == 1
         # Output should be the last yielded item
         assert spans[0].attributes is not None
-        output = spans[0].attributes.get(ATTR_ENTITY_OUTPUT)
+        output = spans[0].attributes.get(ATTR_OI_OUTPUT_VALUE)
         assert output is not None
         assert "b" in str(output)
 
@@ -505,10 +505,10 @@ class TestSpanAttributes:
 
         spans = _exporter.get_finished_spans()
         attrs = spans[0].attributes or {}
-        assert ATTR_ENTITY_INPUT in attrs
-        assert ATTR_ENTITY_OUTPUT in attrs
-        assert "5" in str(attrs[ATTR_ENTITY_INPUT])
-        assert "10" in str(attrs[ATTR_ENTITY_OUTPUT])
+        assert "input.value" in attrs
+        assert "output.value" in attrs
+        assert "5" in str(attrs["input.value"])
+        assert "10" in str(attrs["output.value"])
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_non_ascii_text_recorded_as_written(self) -> None:
@@ -520,8 +520,8 @@ class TestSpanAttributes:
 
         spans = _exporter.get_finished_spans()
         attrs = spans[0].attributes or {}
-        assert "课程" in str(attrs[ATTR_ENTITY_INPUT])
-        assert "课程" in str(attrs[ATTR_ENTITY_OUTPUT])
+        assert "课程" in str(attrs[ATTR_OI_INPUT_VALUE])
+        assert "课程" in str(attrs[ATTR_OI_OUTPUT_VALUE])
 
 
 # ========================================================================= #
@@ -782,7 +782,7 @@ class TestSerializationFailureContained:
         # Span still finishes; the serialization failure was swallowed, so no
         # output attribute was set and the call did not error out.
         assert spans[0].attributes is not None
-        assert spans[0].attributes.get(ATTR_ENTITY_OUTPUT) is None
+        assert spans[0].attributes.get(ATTR_OI_OUTPUT_VALUE) is None
         assert spans[0].status.status_code != trace.StatusCode.ERROR
 
 

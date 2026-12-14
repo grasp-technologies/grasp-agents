@@ -7,12 +7,7 @@ from weakref import WeakSet
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import TracerProvider
 
-from .exporters import (
-    CLOUD_PROVIDERS_NAMES,
-    LLM_PROVIDER_NAMES,
-    FilteringExporter,
-    OpenInferenceIOExporter,
-)
+from .exporters import CLOUD_PROVIDERS_NAMES, LLM_PROVIDER_NAMES, FilteringExporter
 from .setup import init_tracing
 
 logger = getLogger(__name__)
@@ -116,12 +111,10 @@ def init_phoenix(
         LLM_PROVIDER_NAMES if use_llm_provider_instr or use_litellm_instr else set()
     )
     exporter = FilteringExporter(
-        inner=OpenInferenceIOExporter(
-            # The plain OTLP exporter: Phoenix's own adds the API key whatever
-            # the endpoint.
-            OTLPSpanExporter(
-                endpoint=collector_endpoint, headers=_phoenix_auth(collector_endpoint)
-            )
+        # The plain OTLP exporter: Phoenix's own adds the API key whatever
+        # the endpoint.
+        inner=OTLPSpanExporter(
+            endpoint=collector_endpoint, headers=_phoenix_auth(collector_endpoint)
         ),
         llm_provider_blocklist=blocklist,
         attribute_filter={"http.url": CLOUD_PROVIDERS_NAMES},

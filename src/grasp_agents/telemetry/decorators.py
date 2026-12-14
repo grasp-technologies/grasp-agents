@@ -52,13 +52,13 @@ class SpanKind(StrEnum):
 ATTR_SPAN_KIND = "grasp.span.kind"
 ATTR_ENTITY_NAME = "grasp.entity.name"
 ATTR_ENTITY_VERSION = "grasp.entity.version"
-ATTR_ENTITY_INPUT = "grasp.entity.input"
-ATTR_ENTITY_OUTPUT = "grasp.entity.output"
 ATTR_WORKFLOW_NAME = "grasp.workflow.name"
 ATTR_FAILED_ATTEMPTS = "grasp.processor.failed_attempts"
 
-# OpenInference compatibility — Phoenix uses this to show span type icons
+# OpenInference keys Phoenix reads: the span type icon, and a span's input and output
 ATTR_OI_SPAN_KIND = "openinference.span.kind"
+ATTR_OI_INPUT_VALUE = "input.value"
+ATTR_OI_OUTPUT_VALUE = "output.value"
 _GRASP_TO_OI_KIND: dict[str, str] = {
     "workflow": "CHAIN",
     "task": "CHAIN",
@@ -431,7 +431,7 @@ def _handle_span_input(
                 indent=2,
                 ensure_ascii=False,
             )
-            span.set_attribute(ATTR_ENTITY_INPUT, _truncate_if_needed(json_input))
+            span.set_attribute(ATTR_OI_INPUT_VALUE, _truncate_if_needed(json_input))
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
         # raises ValueError on circular refs and RecursionError on deeply
@@ -454,7 +454,7 @@ def _handle_span_output(
                 indent=2,
                 ensure_ascii=False,
             )
-            span.set_attribute(ATTR_ENTITY_OUTPUT, _truncate_if_needed(json_output))
+            span.set_attribute(ATTR_OI_OUTPUT_VALUE, _truncate_if_needed(json_output))
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
         # raises ValueError on circular refs and RecursionError on deeply
