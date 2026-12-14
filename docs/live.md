@@ -70,10 +70,17 @@ the same conversation, use `LLMAgent.record_exchange` (see
 
 ## Credentials
 
-Without `client`, `NovaSonicSession` signs with SigV4 using the
-`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`
-environment variables. Bedrock API keys (bearer tokens) are not used by this
-SDK. Pass a configured `BedrockRuntimeClient` as `client` for anything else.
+Without `client`, `NovaSonicSession` builds its own client when it starts:
+
+- With a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`, it sends that key as a
+  bearer token, and SigV4 is not tried.
+- Without one, it signs with SigV4 through the AWS credential chain:
+  `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, then the
+  shared config and credentials files.
+
+Either way the client uses the AWS CRT HTTP client, since the stream needs
+HTTP/2. Pass a configured `AsyncBedrockRuntimeClient` as `client` for
+anything else.
 
 ## Contracts
 
@@ -98,4 +105,6 @@ SDK. Pass a configured `BedrockRuntimeClient` as `client` for anything else.
   token totals are only logged when the session closes.
 - The bidirectional stream needs HTTP/2 to the Bedrock runtime endpoint;
   proxies that only tunnel HTTP/1.1 cannot carry it.
+- AWS's Python SDK for this stream is pre-1.0 and changes its API between
+  minor versions, so the extra pins one minor version.
 - One provider: Amazon Nova Sonic.

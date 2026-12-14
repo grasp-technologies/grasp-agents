@@ -9,18 +9,18 @@ import pytest
 
 pytest.importorskip("aws_sdk_bedrock_runtime")
 
-from aws_sdk_bedrock_runtime.client import (
-    BedrockRuntimeClient,
-    InvokeModelWithBidirectionalStreamOperationInput,
-)
+from aws_sdk_bedrock_runtime.aio import AsyncBedrockRuntimeClient
 from aws_sdk_bedrock_runtime.models import (
     BidirectionalOutputPayloadPart,
     InvokeModelWithBidirectionalStreamInput,
+    InvokeModelWithBidirectionalStreamOperationInput,
     InvokeModelWithBidirectionalStreamOperationOutput,
     InvokeModelWithBidirectionalStreamOutput,
     InvokeModelWithBidirectionalStreamOutputChunk,
 )
-from smithy_core.aio.eventstream import DuplexEventStream
+from smithy_core.aio.eventstream import AsyncDuplexEventStream
+from smithy_core.shapes import ShapeID
+from smithy_http.aio.crt import AWSCRTHTTPClient
 
 from grasp_agents.live import (
     LiveAudioEvent,
@@ -29,7 +29,7 @@ from grasp_agents.live import (
     LiveTurn,
     LiveTurnCompletedEvent,
 )
-from grasp_agents.live.nova_sonic import NovaSonicSession
+from grasp_agents.live.nova_sonic import NovaSonicSession, _make_client
 
 
 class _Publisher:
@@ -83,7 +83,7 @@ class _Receiver:
         pass
 
 
-class _ScriptedClient(BedrockRuntimeClient):
+class _ScriptedClient(AsyncBedrockRuntimeClient):
     def __init__(self, output: list[dict[str, Any]]) -> None:
         super().__init__()
         self.publisher = _Publisher()
@@ -93,7 +93,7 @@ class _ScriptedClient(BedrockRuntimeClient):
         self,
         input: InvokeModelWithBidirectionalStreamOperationInput,
         plugins: Any = None,
-    ) -> DuplexEventStream[Any, Any, Any]:
+    ) -> AsyncDuplexEventStream[Any, Any, Any]:
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         future.set_result(
             (
@@ -101,7 +101,7 @@ class _ScriptedClient(BedrockRuntimeClient):
                 _Receiver(self._output),
             )
         )
-        return DuplexEventStream(input_stream=self.publisher, output_future=future)
+        return AsyncDuplexEventStream(input_stream=self.publisher, output_future=future)
 
 
 def _text_block(
@@ -237,3 +237,32 @@ async def test_interruption_is_signalled_and_keeps_the_spoken_text(
     assert turn.data == LiveTurn(
         user_text="What is a prime?", assistant_text="A number"
     )
+
+
+class TestSignIn:
+    @pytest.mark.asyncio
+    async def test_an_api_key_signs_with_the_bearer_scheme_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-api-key")
+        client = await _make_client("eu-north-1")
+        config = await client._ensure_setup()
+
+        assert config.token == "test-api-key"
+        assert list(config.auth_schemes or {}) == [ShapeID("smithy.api#httpBearerAuth")]
+        assert config.region == "eu-north-1"
+        assert isinstance(config.transport, AWSCRTHTTPClient)
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_without_an_api_key_the_session_signs_with_sigv4(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+        client = await _make_client("us-east-1")
+        config = await client._ensure_setup()
+
+        assert config.token is None
+        assert ShapeID("aws.auth#sigv4") in (config.auth_schemes or {})
+        assert isinstance(config.transport, AWSCRTHTTPClient)
+        await client.close()

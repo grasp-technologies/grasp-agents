@@ -4,6 +4,7 @@ import base64
 import contextlib
 import json
 import logging
+import os
 from collections.abc import AsyncIterator, Sequence
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -19,21 +20,23 @@ from .events import (
 )
 
 try:
-    from aws_sdk_bedrock_runtime.client import (
-        BedrockRuntimeClient,
-        InvokeModelWithBidirectionalStreamOperationInput,
+    from aws_sdk_bedrock_runtime.aio import (
+        AsyncBedrockRuntimeClient,
+        AsyncBedrockRuntimeConfig,
     )
-    from aws_sdk_bedrock_runtime.config import Config
     from aws_sdk_bedrock_runtime.models import (
         BidirectionalInputPayloadPart,
         InvokeModelWithBidirectionalStreamInput,
         InvokeModelWithBidirectionalStreamInputChunk,
+        InvokeModelWithBidirectionalStreamOperationInput,
         InvokeModelWithBidirectionalStreamOperationOutput,
         InvokeModelWithBidirectionalStreamOutput,
         InvokeModelWithBidirectionalStreamOutputChunk,
     )
-    from smithy_aws_core.identity import EnvironmentCredentialsResolver
-    from smithy_core.aio.eventstream import DuplexEventStream
+    from smithy_core.aio.eventstream import AsyncDuplexEventStream
+    from smithy_core.shapes import ShapeID
+    from smithy_http.aio.auth.bearer import AsyncBearerAuthScheme
+    from smithy_http.aio.crt import AWSCRTHTTPClient
 except ImportError as _err:
     msg = (
         "Nova Sonic sessions require the AWS Bedrock runtime SDK. "
@@ -47,12 +50,14 @@ NOVA_SONIC_MODEL_ID = "amazon.nova-2-sonic-v1:0"
 INPUT_SAMPLE_RATE = 16_000
 OUTPUT_SAMPLE_RATE = 24_000
 
+_BEARER_AUTH = ShapeID("smithy.api#httpBearerAuth")
+
 # The event reference documents a barge-in as a TEXT contentEnd whose
 # stopReason is INTERRUPTED; AWS's own Nova 2 Sonic sample instead watches for
 # this text output. Both are handled.
 _INTERRUPTED_MARKER = '{ "interrupted" : true }'
 
-type _Stream = DuplexEventStream[
+type _Stream = AsyncDuplexEventStream[
     InvokeModelWithBidirectionalStreamInput,
     InvokeModelWithBidirectionalStreamOutput,
     InvokeModelWithBidirectionalStreamOperationOutput,
@@ -67,8 +72,9 @@ class NovaSonicSession:
     finished. Bedrock closes the connection after 8 minutes, which ends
     :meth:`events`.
 
-    Without ``client``, credentials come from the ``AWS_ACCESS_KEY_ID``,
-    ``AWS_SECRET_ACCESS_KEY`` and ``AWS_SESSION_TOKEN`` environment variables.
+    Without ``client``, the session signs in with the Bedrock API key in
+    ``AWS_BEARER_TOKEN_BEDROCK`` when it is set, and otherwise with the AWS
+    credential chain (environment keys, shared config and credentials files).
     """
 
     def __init__(
@@ -81,7 +87,7 @@ class NovaSonicSession:
         model_id: str = NOVA_SONIC_MODEL_ID,
         endpointing_sensitivity: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM",
         max_tokens: int = 1024,
-        client: BedrockRuntimeClient | None = None,
+        client: AsyncBedrockRuntimeClient | None = None,
     ) -> None:
         self._system_prompt = system_prompt
         self._history = list(history)
@@ -89,7 +95,8 @@ class NovaSonicSession:
         self._model_id = model_id
         self._endpointing_sensitivity = endpointing_sensitivity
         self._max_tokens = max_tokens
-        self._client = client or _make_client(region)
+        self._region = region
+        self._client = client
         self._prompt_name = str(uuid4())
         self._audio_content_name = str(uuid4())
         self._parser = _OutputParser()
@@ -109,6 +116,8 @@ class NovaSonicSession:
 
     async def start(self) -> None:
         """Open the stream and send the system prompt and history."""
+        if self._client is None:
+            self._client = await _make_client(self._region)
         self._stream = await self._client.invoke_model_with_bidirectional_stream(
             InvokeModelWithBidirectionalStreamOperationInput(model_id=self._model_id)
         )
@@ -352,14 +361,17 @@ class _OutputParser:
         return events
 
 
-def _make_client(region: str) -> BedrockRuntimeClient:
-    return BedrockRuntimeClient(
-        config=Config(
-            endpoint_uri=f"https://bedrock-runtime.{region}.amazonaws.com",
-            region=region,
-            aws_credentials_identity_resolver=EnvironmentCredentialsResolver(),
-        )
+async def _make_client(region: str) -> AsyncBedrockRuntimeClient:
+    api_key = os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or None
+    # The SDK's default transport has no HTTP/2, which the stream needs.
+    config = await AsyncBedrockRuntimeConfig.resolve(
+        region=region, transport=AWSCRTHTTPClient(), token=api_key
     )
+    if api_key:
+        # The SDK tries SigV4 before the token and never falls back, so the
+        # token's scheme has to be the only one.
+        config.auth_schemes = {_BEARER_AUTH: AsyncBearerAuthScheme()}
+    return AsyncBedrockRuntimeClient(config=config)
 
 
 def _to_chunk(event: dict[str, Any]) -> InvokeModelWithBidirectionalStreamInputChunk:

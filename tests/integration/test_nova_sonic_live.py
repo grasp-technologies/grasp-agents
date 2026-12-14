@@ -1,4 +1,4 @@
-"""Live Amazon Nova Sonic round trip on AWS Bedrock (SigV4 credentials in env)."""
+"""Live Amazon Nova Sonic round trip on AWS Bedrock (credentials in env)."""
 
 import asyncio
 import os
@@ -18,8 +18,11 @@ _SILENCE = bytes(1024)
 
 @pytest.mark.asyncio
 async def test_nova_sonic_answers_a_question_in_speech() -> None:
-    if not os.environ.get("AWS_ACCESS_KEY_ID"):
-        pytest.skip("AWS_ACCESS_KEY_ID not set")
+    if not (
+        os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
+        or os.environ.get("AWS_ACCESS_KEY_ID")
+    ):
+        pytest.skip("Neither AWS_BEARER_TOKEN_BEDROCK nor AWS_ACCESS_KEY_ID is set")
     region = os.environ.get("AWS_REGION") or "us-east-1"
 
     async with NovaSonicSession(

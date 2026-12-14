@@ -64,8 +64,8 @@ all-llm-providers = [
     "google-genai>=1.65,<2",
 ]
 # Live speech-to-speech sessions with Amazon Nova Sonic (grasp_agents.live):
-# AWS's SDK for Bedrock's bidirectional stream, signed with SigV4.
-nova-sonic = ["aws-sdk-bedrock-runtime>=0.1.1,<0.2", "smithy-aws-core>=0.1.1,<0.2"]
+# AWS's SDK for Bedrock's bidirectional stream, with the CRT client for HTTP/2.
+nova-sonic = ["aws-sdk-bedrock-runtime[awscrt]>=0.14,<0.15"]
 e2b = ["e2b>=2.41,<3", "e2b-code-interpreter>=2.7.0,<3"]
 mcp = ["mcp>=1.8,<2"]
 notebook-edit = ["nbformat>=5.10.4,<6"]
