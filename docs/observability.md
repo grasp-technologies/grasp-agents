@@ -12,7 +12,7 @@ consoles render the event stream for people.
 | `traced`, `SpanKind` | `telemetry/decorators.py` | Span decorator for functions and methods |
 | `init_tracing`, `add_exporter`, `add_otlp_http_exporter`, `SessionSpanProcessor` | `telemetry/setup.py` | TracerProvider setup |
 | `init_phoenix` | `telemetry/phoenix.py` | Phoenix exporter + provider instrumentation (`phoenix` extra) |
-| `FilteringExporter`, `LogScopeExporter`, `NoopExporter` | `telemetry/exporters.py` | Exporter wrappers / debugging |
+| `FilteringExporter`, `OpenInferenceIOExporter`, `LogScopeExporter`, `NoopExporter` | `telemetry/exporters.py` | Exporter wrappers / debugging |
 | `set_run_span_attributes`, `derive_session_span_context` | `telemetry/decorators.py` | Enrich and correlate spans |
 | `enable_verbose_stdout_logging`, `setup_logging` | `grasp_logging.py` (root exports) | Opt-in log output |
 | `body_for_log`, `log_context`, `install_log_correlation`, `SecretRedactingFilter` | `grasp_logging.py` | Logging conventions |
@@ -44,9 +44,14 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
   else `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` (it logs a warning and does nothing
   when neither is set), creates the provider if needed, and adds an
   OpenInference span processor (converting OpenLLMetry-style attributes) plus an
-  OTLP/HTTP exporter wrapped in `FilteringExporter`. The exporter sends
-  `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names another server than the
-  collector's (other headers come from `OTEL_EXPORTER_OTLP_HEADERS`). The filter drops spans
+  OTLP/HTTP exporter wrapped in `OpenInferenceIOExporter` and `FilteringExporter`.
+  The exporter sends `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names another
+  server than the collector's (other headers come from
+  `OTEL_EXPORTER_OTLP_HEADERS`). `OpenInferenceIOExporter` moves
+  `grasp.entity.input` / `grasp.entity.output` to OpenInference's `input.value` /
+  `output.value`, which Phoenix shows as a span's input and output, and marks
+  them `text/plain`, since a value truncated at the length limit is no longer
+  valid JSON. The filter drops spans
   whose `gen_ai.system` / `gen_ai.provider.name` is an LLM provider (those calls
   are already captured by the OpenInference instrumentors) and cloud metadata
   requests. It then applies the OpenInference instrumentors for LiteLLM, OpenAI,
@@ -64,7 +69,7 @@ Agent, workflow and tool spans are named `<name>.<entity>[<exec_id>]`.
 | Attribute | Value |
 |---|---|
 | `grasp.span.kind`, `grasp.entity.name`, `grasp.entity.version`, `grasp.workflow.name` | identity |
-| `input.value`, `output.value` | JSON of the call's input and output (content capture), with non-ASCII text kept as written. OpenInference's keys, which Phoenix shows as a span's input and output |
+| `grasp.entity.input`, `grasp.entity.output` | JSON of the call's input and output (content capture), with non-ASCII text kept as written; `init_phoenix` sends them to Phoenix as `input.value` / `output.value` |
 | `grasp.processor.failed_attempts` | retries of a processor run (`max_retries`), with each exception recorded |
 | `gen_ai.conversation.id` | session key (see below) |
 
