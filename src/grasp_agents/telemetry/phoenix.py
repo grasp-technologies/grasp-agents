@@ -6,12 +6,13 @@ from weakref import WeakSet
 
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.util.re import parse_env_headers
 
 from .exporters import (
     CLOUD_PROVIDERS_NAMES,
     LLM_PROVIDER_NAMES,
     FilteringExporter,
-    OpenInferenceIOExporter,
+    PhoenixSpanExporter,
 )
 from .setup import init_tracing
 
@@ -70,15 +71,14 @@ def init_phoenix(
     """
     Attach the Phoenix exporter (and provider instrumentors) to the tracer
     provider, sending spans to ``collector_endpoint`` (default
-    ``$TELEMETRY_COLLECTOR_HTTP_ENDPOINT``) with ``$PHOENIX_API_KEY``, unless
-    ``$PHOENIX_BASE_URL`` names another server. Re-entry against the same
+    ``$TELEMETRY_COLLECTOR_HTTP_ENDPOINT``) for the Phoenix project
+    ``project_name``, with ``$PHOENIX_API_KEY`` unless ``$PHOENIX_BASE_URL``
+    names another server. The instrumentors trace model calls made outside
+    grasp-agents; its own calls are ``chat`` spans. Re-entry against the same
     provider is a no-op — the span processors would otherwise duplicate and
     double every exported span.
     """
     # Deferred: these need the optional grasp-agents[phoenix] extra.
-    from openinference.instrumentation.openllmetry import (  # ruff: ignore[import-outside-top-level]
-        OpenInferenceSpanProcessor,
-    )
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import (  # ruff: ignore[import-outside-top-level]
         OTLPSpanExporter,
     )
@@ -106,22 +106,28 @@ def init_phoenix(
         logger.info("Phoenix already attached to this TracerProvider; skipping")
         return
 
-    # Convert spans to OpenInference format expected by Phoenix
-    tracer_provider.add_span_processor(OpenInferenceSpanProcessor())
-
-    # Export to Phoenix backend
     # Use FilteringExporter to block LLM provider spans that are
     # already captured by OpenInference instrumentations
     blocklist: set[str] = (
         LLM_PROVIDER_NAMES if use_llm_provider_instr or use_litellm_instr else set()
     )
+    headers = {
+        # Given any headers, the OTLP exporter stops reading these itself.
+        **parse_env_headers(
+            os.getenv(
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                os.getenv("OTEL_EXPORTER_OTLP_HEADERS", ""),
+            ),
+            liberal=True,
+        ),
+        **(_phoenix_auth(collector_endpoint) or {}),
+        "x-project-name": project_name,
+    }
     exporter = FilteringExporter(
-        inner=OpenInferenceIOExporter(
+        inner=PhoenixSpanExporter(
             # The plain OTLP exporter: Phoenix's own adds the API key whatever
             # the endpoint.
-            OTLPSpanExporter(
-                endpoint=collector_endpoint, headers=_phoenix_auth(collector_endpoint)
-            )
+            OTLPSpanExporter(endpoint=collector_endpoint, headers=headers)
         ),
         llm_provider_blocklist=blocklist,
         attribute_filter={"http.url": CLOUD_PROVIDERS_NAMES},

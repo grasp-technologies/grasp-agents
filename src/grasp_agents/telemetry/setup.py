@@ -58,12 +58,7 @@ def init_tracing(project_name: str = "grasp-agents") -> TracerProvider:
             return existing
 
         provider = TracerProvider(
-            resource=Resource.create(
-                {
-                    SERVICE_NAME: project_name,
-                    "openinference.project.name": project_name,
-                }
-            ),
+            resource=Resource.create({SERVICE_NAME: project_name}),
         )
         # Propagates the run's session id onto every span (see the processor).
         provider.add_span_processor(SessionSpanProcessor())

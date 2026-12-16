@@ -4,12 +4,12 @@ import logging
 import os
 
 from opentelemetry import trace
+from opentelemetry.sdk.resources import SERVICE_NAME
 from opentelemetry.sdk.trace import TracerProvider
 
 logger = logging.getLogger(__name__)
 
 TRACE_PROJECT_ENV = "GRASP_EVALS_TRACE_PROJECT"
-_PROJECT_ATTRIBUTE = "openinference.project.name"
 
 
 def trace_project() -> str | None:
@@ -20,8 +20,9 @@ def trace_project() -> str | None:
     provider = trace.get_tracer_provider()
     if not isinstance(provider, TracerProvider):
         return None
-    name = provider.resource.attributes.get(_PROJECT_ATTRIBUTE)
-    return str(name) if name else None
+    name = str(provider.resource.attributes.get(SERVICE_NAME) or "")
+    # The SDK's default when no service name was given.
+    return None if not name or name.startswith("unknown_service") else name
 
 
 def start_tracing(project: str, *, endpoint: str | None = None) -> str:
@@ -45,7 +46,7 @@ def start_tracing(project: str, *, endpoint: str | None = None) -> str:
     if isinstance(trace.get_tracer_provider(), TracerProvider):
         raise ValueError(  # ruff: ignore[type-check-without-type-error]
             "Tracing is already set up without a Phoenix project (resource "
-            f"attribute {_PROJECT_ATTRIBUTE!r}), so spans would not reach "
+            f"attribute {SERVICE_NAME!r}), so spans would not reach "
             f"{project!r}: set the attribute where tracing is set up instead"
         )
     from grasp_agents.telemetry import (  # ruff: ignore[import-outside-top-level]

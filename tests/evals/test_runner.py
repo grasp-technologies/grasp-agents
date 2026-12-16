@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -1015,3 +1016,11 @@ def test_tracing_set_up_without_a_project_is_refused(
     monkeypatch.setattr(tracing.trace, "get_tracer_provider", TracerProvider)
     with pytest.raises(ValueError, match="without a Phoenix project"):
         tracing.start_tracing("evals")
+
+
+def test_trace_project_is_the_service_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    from grasp_agents.evals import tracing
+
+    provider = TracerProvider(resource=Resource.create({"service.name": "evals"}))
+    monkeypatch.setattr(tracing.trace, "get_tracer_provider", lambda: provider)
+    assert tracing.trace_project() == "evals"

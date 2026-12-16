@@ -1,10 +1,12 @@
+import json
 from collections.abc import Sequence
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
-from opentelemetry.util.types import Attributes
+from opentelemetry.util.types import Attributes, AttributeValue
 
-from .decorators import ATTR_ENTITY_INPUT, ATTR_ENTITY_OUTPUT
+from . import gen_ai
+from .decorators import ATTR_SPAN_KIND, TRACER_NAME
 
 # Set of LLM provider names used in OpenTelemetry attributes
 # See https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/#gen-ai-provider-name
@@ -29,9 +31,10 @@ LLM_PROVIDER_NAMES = {
 CLOUD_PROVIDERS_NAMES = {"metadata.google.internal"}
 
 _IO_KEYS = (
-    (ATTR_ENTITY_INPUT, "input.value", "input.mime_type"),
-    (ATTR_ENTITY_OUTPUT, "output.value", "output.mime_type"),
+    (gen_ai.INPUT_MESSAGES, "input.value", "input.mime_type"),
+    (gen_ai.OUTPUT_MESSAGES, "output.value", "output.mime_type"),
 )
+_OPENINFERENCE_SPAN_KIND = "openinference.span.kind"
 
 
 class NoopExporter(SpanExporter):
@@ -53,9 +56,7 @@ class FilteringExporter(SpanExporter):
 
     def _filter_based_on_llm_provider(self, attrs: Attributes) -> bool:
         attrs = attrs or {}
-        provider = attrs.get("gen_ai.system", "") or attrs.get(
-            "gen_ai.provider.name", ""
-        )
+        provider = attrs.get(gen_ai.SYSTEM, "") or attrs.get(gen_ai.PROVIDER_NAME, "")
         return provider not in self._llm_provider_blocklist
 
     def _filter_based_on_attrs(self, attrs: Attributes) -> bool:
@@ -70,9 +71,15 @@ class FilteringExporter(SpanExporter):
     def export(self, spans: Sequence[ReadableSpan]):
         keep: list[ReadableSpan] = []
         for s in spans:
-            if self._filter_based_on_attrs(
-                s.attributes
-            ) and self._filter_based_on_llm_provider(s.attributes):
+            # The blocklist is for provider instrumentation that duplicates a
+            # call; grasp-agents' own chat spans are the call's record.
+            own = (
+                s.instrumentation_scope is not None
+                and s.instrumentation_scope.name == TRACER_NAME
+            )
+            if self._filter_based_on_attrs(s.attributes) and (
+                own or self._filter_based_on_llm_provider(s.attributes)
+            ):
                 keep.append(s)
 
         return SpanExportResult.SUCCESS if not keep else self._inner.export(keep)
@@ -84,16 +91,42 @@ class FilteringExporter(SpanExporter):
         return self._inner.force_flush(timeout_millis)
 
 
-def _move_entity_io_attributes(span: ReadableSpan) -> ReadableSpan:
+def _single_text(messages_json: AttributeValue | None) -> str | None:
+    """The text of a one-message, one-text-part messages value, else None."""
+    if not isinstance(messages_json, str):
+        return None
+    try:
+        messages = json.loads(messages_json)
+    except ValueError:
+        return None
+    match messages:
+        case [{"parts": [{"type": "text", "content": str() as text}]}]:
+            return text
+        case _:
+            return None
+
+
+def _add_phoenix_attributes(span: ReadableSpan) -> ReadableSpan:
     attributes = dict(span.attributes or {})
-    moved = False
-    for entity_key, value_key, mime_type_key in _IO_KEYS:
-        if entity_key in attributes:
-            attributes[value_key] = attributes.pop(entity_key)
+    operation = attributes.get(gen_ai.OPERATION_NAME)
+    if operation == gen_ai.CHAT:
+        return span
+    for messages_key, value_key, mime_type_key in _IO_KEYS:
+        text = _single_text(attributes.get(messages_key))
+        if text is not None and value_key not in attributes:
+            del attributes[messages_key]
+            attributes[value_key] = text
             # A value cut at the attribute length limit is no longer valid JSON.
             attributes[mime_type_key] = "text/plain"
-            moved = True
-    if not moved:
+    arguments = attributes.get(gen_ai.TOOL_CALL_ARGUMENTS)
+    if arguments is not None and "input.value" not in attributes:
+        attributes["input.value"] = arguments
+        attributes["input.mime_type"] = "text/plain"
+    if _OPENINFERENCE_SPAN_KIND not in attributes and (
+        operation == gen_ai.INVOKE_WORKFLOW or attributes.get(ATTR_SPAN_KIND) == "task"
+    ):
+        attributes[_OPENINFERENCE_SPAN_KIND] = "CHAIN"
+    if attributes == span.attributes:
         return span
     return ReadableSpan(
         name=span.name,
@@ -111,19 +144,25 @@ def _move_entity_io_attributes(span: ReadableSpan) -> ReadableSpan:
     )
 
 
-class OpenInferenceIOExporter(SpanExporter):
+class PhoenixSpanExporter(SpanExporter):
     """
-    Moves each span's ``grasp.entity.input`` / ``grasp.entity.output`` to
-    OpenInference's ``input.value`` / ``output.value`` (as ``text/plain``), the
-    keys Phoenix shows as a span's input and output. The inner exporter no
-    longer receives the ``grasp.entity.*`` keys.
+    Adds the OpenInference names Phoenix reads that the GenAI conventions
+    lack, then exports to ``inner``:
+
+    - a step span's one-text input or output message moves to
+      ``input.value`` / ``output.value`` (``text/plain``), which Phoenix shows
+      as the span's input and output and in Sessions;
+    - a tool's ``gen_ai.tool.call.arguments`` is copied to ``input.value``;
+    - workflow and task spans are marked ``CHAIN``.
+
+    ``chat`` spans pass unchanged: Phoenix converts their GenAI names itself.
     """
 
     def __init__(self, inner: SpanExporter):
         self._inner = inner
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        return self._inner.export([_move_entity_io_attributes(span) for span in spans])
+        return self._inner.export([_add_phoenix_attributes(span) for span in spans])
 
     def shutdown(self):
         self._inner.shutdown()
