@@ -665,7 +665,7 @@ class TestChatSpan:
             "gen_ai.usage.input_tokens": 100,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.cache_read.input_tokens": 30,
-            "gen_ai.usage.cache_write.input_tokens": 10,
+            "gen_ai.usage.cache_creation.input_tokens": 10,
             "gen_ai.usage.reasoning.output_tokens": 5,
         }
         attrs = span.attributes or {}

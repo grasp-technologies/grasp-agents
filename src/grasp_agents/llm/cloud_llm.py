@@ -16,9 +16,9 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, with_c
 from grasp_agents import grasp_logging
 from grasp_agents.rate_limiting.rate_limiter import RateLimiter, limit_rate
 from grasp_agents.telemetry.decorators import (
-    chat_span,
-    provider_call,
+    calling_provider_in,
     record_chat_response,
+    start_chat_span,
 )
 from grasp_agents.tools.base import BaseTool, ToolChoice
 from grasp_agents.types.errors import LLMResponseValidationError
@@ -432,6 +432,58 @@ class CloudLLM(LLM):
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> Response:
+        with self._start_chat_span(input, extra_llm_settings) as span:
+            response = await self._call_provider(
+                span,
+                input,
+                tools=tools,
+                output_schema=output_schema,
+                tool_choice=tool_choice,
+                **extra_llm_settings,
+            )
+            record_chat_response(span, response)
+        return response
+
+    async def _generate_response_stream_once(
+        self,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> AsyncIterator[LlmEvent]:
+        with self._start_chat_span(input, extra_llm_settings) as span:
+            async for event in self._call_provider_stream(
+                span,
+                input,
+                tools=tools,
+                output_schema=output_schema,
+                tool_choice=tool_choice,
+                **extra_llm_settings,
+            ):
+                if isinstance(event, (ResponseCompleted, ResponseIncomplete)):
+                    record_chat_response(span, event.response)
+                yield event  # ruff: ignore[yield-in-context-manager-in-async-generator]
+
+    def _start_chat_span(
+        self, input_items: Sequence[InputItem], extra_llm_settings: Mapping[str, Any]
+    ) -> AbstractContextManager[Span]:
+        settings = {**(self.llm_settings or {}), **extra_llm_settings}
+        return start_chat_span(
+            self.model_name, self._resolve_provider_name(), settings, input_items
+        )
+
+    async def _call_provider(
+        self,
+        span: Span,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> Response:
         input = self._drop_foreign_reasoning(  # ruff: ignore[builtin-variable-shadowing]
             normalize_litellm_gemini_items(input)
         )
@@ -459,29 +511,25 @@ class CloudLLM(LLM):
             )
 
         t0 = time.monotonic()
-        with self._chat_span(input, extra_llm_settings) as span:
-            try:
-                with provider_call(span):
-                    raw = await self._get_api_response(**api_kwargs, **extra_settings)
-            except Exception as err:
-                self._raise_mapped(err, output_schema=output_schema)
-            try:
-                response = self._convert_api_response(raw)
-            except ValidationError as err:
-                # Our types rejected what the provider returned: not a
-                # structured output to re-sample, and not a transient failure
-                # to retry.
-                raise LlmResponseSchemaError(
-                    f"llm {self.model_name}: response failed validation: {err}"
-                ) from err
-            except Exception as err:
-                # A 200 response can carry an error body (e.g.
-                # ``CompletionError``) that must reach retry/fallback as a
-                # typed LlmError.
-                self._raise_mapped(err, output_schema=output_schema)
+        try:
+            with calling_provider_in(span):
+                raw = await self._get_api_response(**api_kwargs, **extra_settings)
+        except Exception as err:
+            self._raise_mapped(err, output_schema=output_schema)
+        try:
+            response = self._convert_api_response(raw)
+        except ValidationError as err:
+            # Our types rejected what the provider returned: not a structured
+            # output to re-sample, and not a transient failure to retry.
+            raise LlmResponseSchemaError(
+                f"llm {self.model_name}: response failed validation: {err}"
+            ) from err
+        except Exception as err:
+            # A 200 response can carry an error body (e.g. ``CompletionError``)
+            # that must reach retry/fallback as a typed LlmError.
+            self._raise_mapped(err, output_schema=output_schema)
 
-            self._finalize_response(response)
-            record_chat_response(span, response)
+        self._finalize_response(response)
         logger.info(
             "llm %s → %s in %.2fs",
             self.model_name,
@@ -498,8 +546,9 @@ class CloudLLM(LLM):
             )
         return response
 
-    async def _generate_response_stream_once(
+    async def _call_provider_stream(
         self,
+        span: Span,
         input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
@@ -535,94 +584,74 @@ class CloudLLM(LLM):
             )
 
         t0 = time.monotonic()
-        with self._chat_span(input, extra_llm_settings) as span:
+        try:
+            with calling_provider_in(span):
+                api_stream = await self._get_api_stream(**api_kwargs, **extra_settings)
+        except Exception as err:
+            self._raise_mapped(err, output_schema=output_schema)
+
+        # Provider SDKs typically defer the HTTP request to the first iteration
+        # of a lazily-returned stream, so SDK errors can surface here rather
+        # than at acquisition — map them too, or the retry/fallback layers
+        # (which catch only LlmErrorTuple) never see streaming failures.
+        event_stream = self._convert_api_stream(api_stream)
+        terminal_seen = False
+        stream_error: LlmErrorEvent | None = None
+        while True:
             try:
-                with provider_call(span):
-                    api_stream = await self._get_api_stream(
-                        **api_kwargs, **extra_settings
-                    )
+                with calling_provider_in(span):
+                    event = await anext(event_stream)
+            except StopAsyncIteration:
+                break
             except Exception as err:
                 self._raise_mapped(err, output_schema=output_schema)
-
-            # Provider SDKs typically defer the HTTP request to the first
-            # iteration of a lazily-returned stream, so SDK errors can surface
-            # here rather than at acquisition — map them too, or the
-            # retry/fallback layers (which catch only LlmErrorTuple) never see
-            # streaming failures.
-            event_stream = self._convert_api_stream(api_stream)
-            terminal_seen = False
-            stream_error: LlmErrorEvent | None = None
-            while True:
-                try:
-                    with provider_call(span):
-                        event = await anext(event_stream, None)
-                except Exception as err:
-                    self._raise_mapped(err, output_schema=output_schema)
-                if event is None:
-                    break
-                if isinstance(event, ResponseFailed):
-                    # A terminal failure delivered as a stream event, not an
-                    # exception — surface it as a typed, retryable error here
-                    # so the retry/fallback layers engage (and the caller
-                    # never ends up with no final response at all).
-                    error = event.response.error
-                    message = error.message if error else "response failed"
-                    raise self._streamed_failure(f"Streamed response failed: {message}")
-                if isinstance(event, LlmErrorEvent):
-                    stream_error = event
-                if isinstance(event, OutputItemDone):
-                    # Streamed items are consumed as they arrive, and a
-                    # converter is free to hand out objects distinct from the
-                    # ones in the terminal response, so each item is stamped
-                    # where it flows rather than only on the response it ends
-                    # up in.
-                    self._stamp_item_native_provider_name(event.item)
-                if isinstance(event, (ResponseCompleted, ResponseIncomplete)):
-                    terminal_seen = True
-                    self._finalize_response(event.response)
-                    record_chat_response(span, event.response)
-                    logger.info(
-                        "llm %s → %s in %.2fs (streamed)",
+            if isinstance(event, ResponseFailed):
+                # A terminal failure delivered as a stream event, not an
+                # exception — surface it as a typed, retryable error here so
+                # the retry/fallback layers engage (and the caller never ends
+                # up with no final response at all).
+                error = event.response.error
+                message = error.message if error else "response failed"
+                raise self._streamed_failure(f"Streamed response failed: {message}")
+            if isinstance(event, LlmErrorEvent):
+                stream_error = event
+            if isinstance(event, OutputItemDone):
+                # Streamed items are consumed as they arrive, and a converter
+                # is free to hand out objects distinct from the ones in the
+                # terminal response, so each item is stamped where it flows
+                # rather than only on the response it ends up in.
+                self._stamp_item_native_provider_name(event.item)
+            if isinstance(event, (ResponseCompleted, ResponseIncomplete)):
+                terminal_seen = True
+                self._finalize_response(event.response)
+                logger.info(
+                    "llm %s → %s in %.2fs (streamed)",
+                    self.model_name,
+                    _format_usage(event.response),
+                    time.monotonic() - t0,
+                )
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        "llm %s response: %s",
                         self.model_name,
-                        _format_usage(event.response),
-                        time.monotonic() - t0,
+                        grasp_logging.body_for_log(
+                            event.response.output_text or "",
+                            full=grasp_logging.LOG_LLM_OUTPUT,
+                        ),
                     )
-                    if logger.isEnabledFor(logging.DEBUG):
-                        logger.debug(
-                            "llm %s response: %s",
-                            self.model_name,
-                            grasp_logging.body_for_log(
-                                event.response.output_text or "",
-                                full=grasp_logging.LOG_LLM_OUTPUT,
-                            ),
-                        )
-                # The retry layer closes the stream (``_aclose``), which ends
-                # the span.
-                yield event  # ruff: ignore[yield-in-context-manager-in-async-generator]
+            yield event
 
-            if not terminal_seen:
-                # The SDK doesn't raise when a stream ends after an ``error``
-                # event or with no terminal event; fail so retries and fallback
-                # engage.
-                detail = (
-                    f"{stream_error.code or 'error'}: {stream_error.message}"
-                    if stream_error is not None
-                    else "no error event received"
-                )
-                raise self._streamed_failure(
-                    f"Stream ended without a terminal response event ({detail})"
-                )
-
-    def _chat_span(
-        self, input_items: Sequence[InputItem], extra_llm_settings: Mapping[str, Any]
-    ) -> AbstractContextManager[Span]:
-        # LiteLLM names no vendor of its own; the provider it resolved is in
-        # ``api_provider``.
-        provider = self._resolve_provider_name() or (
-            self.api_provider.get("name") if self.api_provider else None
-        )
-        settings = {**(self.llm_settings or {}), **extra_llm_settings}
-        return chat_span(self.model_name, provider, settings, input_items)
+        if not terminal_seen:
+            # The SDK doesn't raise when a stream ends after an ``error`` event
+            # or with no terminal event; fail so retries and fallback engage.
+            detail = (
+                f"{stream_error.code or 'error'}: {stream_error.message}"
+                if stream_error is not None
+                else "no error event received"
+            )
+            raise self._streamed_failure(
+                f"Stream ended without a terminal response event ({detail})"
+            )
 
     def _streamed_failure(self, message: str) -> LlmInternalServerError:
         # The error type requires a request; it only names the endpoint.

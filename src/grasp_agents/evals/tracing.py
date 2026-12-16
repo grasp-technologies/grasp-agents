@@ -10,6 +10,7 @@ from opentelemetry.sdk.trace import TracerProvider
 logger = logging.getLogger(__name__)
 
 TRACE_PROJECT_ENV = "GRASP_EVALS_TRACE_PROJECT"
+_SDK_DEFAULT_SERVICE_NAME = "unknown_service"
 
 
 def trace_project() -> str | None:
@@ -21,8 +22,7 @@ def trace_project() -> str | None:
     if not isinstance(provider, TracerProvider):
         return None
     name = str(provider.resource.attributes.get(SERVICE_NAME) or "")
-    # The SDK's default when no service name was given.
-    return None if not name or name.startswith("unknown_service") else name
+    return None if not name or name.startswith(_SDK_DEFAULT_SERVICE_NAME) else name
 
 
 def start_tracing(project: str, *, endpoint: str | None = None) -> str:

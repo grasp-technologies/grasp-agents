@@ -6,7 +6,6 @@ from weakref import WeakSet
 
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.util.re import parse_env_headers
 
 from .exporters import (
     CLOUD_PROVIDERS_NAMES,
@@ -71,10 +70,8 @@ def init_phoenix(
     """
     Attach the Phoenix exporter (and provider instrumentors) to the tracer
     provider, sending spans to ``collector_endpoint`` (default
-    ``$TELEMETRY_COLLECTOR_HTTP_ENDPOINT``) for the Phoenix project
-    ``project_name``, with ``$PHOENIX_API_KEY`` unless ``$PHOENIX_BASE_URL``
-    names another server. The instrumentors trace model calls made outside
-    grasp-agents; its own calls are ``chat`` spans. Re-entry against the same
+    ``$TELEMETRY_COLLECTOR_HTTP_ENDPOINT``) with ``$PHOENIX_API_KEY``, unless
+    ``$PHOENIX_BASE_URL`` names another server. Re-entry against the same
     provider is a no-op — the span processors would otherwise duplicate and
     double every exported span.
     """
@@ -112,21 +109,13 @@ def init_phoenix(
         LLM_PROVIDER_NAMES if use_llm_provider_instr or use_litellm_instr else set()
     )
     headers = {
-        # Given any headers, the OTLP exporter stops reading these itself.
-        **parse_env_headers(
-            os.getenv(
-                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
-                os.getenv("OTEL_EXPORTER_OTLP_HEADERS", ""),
-            ),
-            liberal=True,
-        ),
         **(_phoenix_auth(collector_endpoint) or {}),
         "x-project-name": project_name,
     }
     exporter = FilteringExporter(
+        # The plain OTLP exporter: Phoenix's own adds the API key whatever
+        # the endpoint.
         inner=PhoenixSpanExporter(
-            # The plain OTLP exporter: Phoenix's own adds the API key whatever
-            # the endpoint.
             OTLPSpanExporter(endpoint=collector_endpoint, headers=headers)
         ),
         llm_provider_blocklist=blocklist,

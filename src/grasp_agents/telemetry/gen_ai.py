@@ -1,15 +1,22 @@
-"""
-OpenTelemetry GenAI semantic-convention names, and the convention's message
-format for grasp-agents items.
+from collections.abc import Iterable, Mapping
+from typing import Any
 
-See https://github.com/open-telemetry/semantic-conventions-genai.
-"""
-
-import json
-import os
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import Any, cast
-
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # ruff: ignore[import-private-name]
+    GEN_AI_OPERATION_NAME,
+    GEN_AI_PROVIDER_NAME,
+    GEN_AI_REQUEST_MAX_TOKENS,
+    GEN_AI_REQUEST_MODEL,
+    GEN_AI_REQUEST_TEMPERATURE,
+    GEN_AI_REQUEST_TOP_P,
+    GEN_AI_RESPONSE_FINISH_REASONS,
+    GEN_AI_RESPONSE_ID,
+    GEN_AI_RESPONSE_MODEL,
+    GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+    GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+    GEN_AI_USAGE_INPUT_TOKENS,
+    GEN_AI_USAGE_OUTPUT_TOKENS,
+    GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
+)
 from opentelemetry.util.types import AttributeValue
 
 from grasp_agents.types.content import InputText, OutputMessageText
@@ -25,25 +32,6 @@ from grasp_agents.types.items import (
 )
 from grasp_agents.types.response import Response
 
-OPERATION_NAME = "gen_ai.operation.name"
-PROVIDER_NAME = "gen_ai.provider.name"
-CONVERSATION_ID = "gen_ai.conversation.id"
-AGENT_NAME = "gen_ai.agent.name"
-TOOL_NAME = "gen_ai.tool.name"
-TOOL_TYPE = "gen_ai.tool.type"
-TOOL_CALL_ID = "gen_ai.tool.call.id"
-TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments"
-TOOL_CALL_RESULT = "gen_ai.tool.call.result"
-SYSTEM_INSTRUCTIONS = "gen_ai.system_instructions"
-INPUT_MESSAGES = "gen_ai.input.messages"
-OUTPUT_MESSAGES = "gen_ai.output.messages"
-REQUEST_MODEL = "gen_ai.request.model"
-RESPONSE_MODEL = "gen_ai.response.model"
-RESPONSE_ID = "gen_ai.response.id"
-RESPONSE_FINISH_REASONS = "gen_ai.response.finish_reasons"
-# The convention's earlier name for the provider, still sent by some instrumentors.
-SYSTEM = "gen_ai.system"
-
 CHAT = "chat"
 INVOKE_AGENT = "invoke_agent"
 INVOKE_WORKFLOW = "invoke_workflow"
@@ -58,17 +46,12 @@ _STANDARD_PROVIDER_NAMES = {
 }
 
 _REQUEST_SETTINGS = (
-    ("temperature", "gen_ai.request.temperature"),
-    ("top_p", "gen_ai.request.top_p"),
-    ("max_tokens", "gen_ai.request.max_tokens"),
-    ("max_output_tokens", "gen_ai.request.max_tokens"),
-    ("max_completion_tokens", "gen_ai.request.max_tokens"),
+    ("temperature", GEN_AI_REQUEST_TEMPERATURE),
+    ("top_p", GEN_AI_REQUEST_TOP_P),
+    ("max_tokens", GEN_AI_REQUEST_MAX_TOKENS),
+    ("max_output_tokens", GEN_AI_REQUEST_MAX_TOKENS),
+    ("max_completion_tokens", GEN_AI_REQUEST_MAX_TOKENS),
 )
-
-# Text fields that may be shortened to fit a value under the length limit.
-_TEXT_KEYS = ("content", "arguments", "response")
-# A shortened text keeps at least this much of its head and tail.
-_MIN_SHORTENED_LENGTH = 200
 
 type Part = dict[str, Any]
 type Message = dict[str, Any]
@@ -78,43 +61,38 @@ def request_attributes(
     model: str, provider: str | None, settings: Mapping[str, Any]
 ) -> dict[str, AttributeValue]:
     attributes: dict[str, AttributeValue] = {
-        OPERATION_NAME: CHAT,
-        REQUEST_MODEL: model,
+        GEN_AI_OPERATION_NAME: CHAT,
+        GEN_AI_REQUEST_MODEL: model,
     }
     if provider:
-        attributes[PROVIDER_NAME] = _STANDARD_PROVIDER_NAMES.get(provider, provider)
+        attributes[GEN_AI_PROVIDER_NAME] = _STANDARD_PROVIDER_NAMES.get(
+            provider, provider
+        )
     for setting, attribute in _REQUEST_SETTINGS:
         value = settings.get(setting)
         if isinstance(value, (int, float)):
             attributes[attribute] = value
-    level = settings.get("reasoning_effort")
-    reasoning = settings.get("reasoning")
-    if level is None and isinstance(reasoning, Mapping):
-        level = cast("Mapping[str, Any]", reasoning).get("effort")
-    if isinstance(level, str):
-        attributes["gen_ai.request.reasoning.level"] = level
     return attributes
 
 
 def response_attributes(response: Response) -> dict[str, AttributeValue]:
     attributes: dict[str, AttributeValue] = {
-        RESPONSE_MODEL: response.model,
-        RESPONSE_ID: response.id,
-        RESPONSE_FINISH_REASONS: (_finish_reason(response),),
+        GEN_AI_RESPONSE_MODEL: response.model,
+        GEN_AI_RESPONSE_ID: response.id,
+        GEN_AI_RESPONSE_FINISH_REASONS: (_finish_reason(response),),
     }
     usage = response.usage
     if usage is not None:
-        attributes["gen_ai.usage.input_tokens"] = usage.input_tokens
-        attributes["gen_ai.usage.output_tokens"] = usage.output_tokens
-        # The conventions record these only when non-zero.
+        attributes[GEN_AI_USAGE_INPUT_TOKENS] = usage.input_tokens
+        attributes[GEN_AI_USAGE_OUTPUT_TOKENS] = usage.output_tokens
         optional_counts = {
-            "gen_ai.usage.cache_read.input_tokens": (
+            GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: (
                 usage.input_tokens_details.cached_tokens
             ),
-            "gen_ai.usage.cache_write.input_tokens": (
+            GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS: (
                 usage.input_tokens_details.cache_write_tokens
             ),
-            "gen_ai.usage.reasoning.output_tokens": (
+            GEN_AI_USAGE_REASONING_OUTPUT_TOKENS: (
                 usage.output_tokens_details.reasoning_tokens
             ),
         }
@@ -136,7 +114,6 @@ def _finish_reason(response: Response) -> str:
 def to_input_messages(
     items: Iterable[InputItem],
 ) -> tuple[list[Part], list[Message]]:
-    """Split ``items`` into the system instructions and the other messages."""
     system_instructions: list[Part] = []
     messages: list[Message] = []
     for item in items:
@@ -174,8 +151,6 @@ def _parts(item: InputItem | OutputItem) -> list[Part]:
             return [
                 {"type": "text", "content": part.text}
                 if isinstance(part, InputText)
-                # Images and files are named, not copied: their bytes would
-                # fill the attribute.
                 else {"type": part.type}
                 for part in item.content
             ]
@@ -220,69 +195,3 @@ def _parts(item: InputItem | OutputItem) -> list[Part]:
             ]
         case _:
             return []
-
-
-def attribute_length_limit() -> int | None:
-    """The span attribute length limit set in the environment, if any."""
-    try:
-        limit = int(os.getenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT") or 0)
-    except ValueError:
-        return None
-    return limit if limit > 0 else None
-
-
-def shorten_middle(text: str, limit: int) -> str:
-    """
-    Fit ``text`` within ``limit`` characters, keeping its head and its tail:
-    the start and end of a prompt or response carry the most signal.
-    """
-    if limit <= 0 or len(text) <= limit:
-        return text
-    marker = f" …[{len(text) - limit} chars]… "
-    keep = limit - len(marker)
-    if keep <= 0:
-        return text[:limit]
-    head, tail = keep // 2, keep - keep // 2
-    # The omitted count grows once head and tail are taken out; recompute the
-    # marker so the result still fits within ``limit``.
-    marker = f" …[{len(text) - head - tail} chars]… "
-    keep = max(0, limit - len(marker))
-    head, tail = keep // 2, keep - keep // 2
-    return (text[:head] + marker + text[len(text) - tail :])[:limit]
-
-
-def dump_within_limit(value: list[Any], limit: int | None) -> str:
-    """
-    Serialize messages or parts as JSON of at most ``limit`` characters.
-
-    The result must stay valid JSON (a backend drops a value it cannot parse),
-    so the longest texts lose their middle first, and every message stays.
-    """
-    dumped = _dump(value)
-    if limit is None or len(dumped) <= limit:
-        return dumped
-    fields = list(_text_fields(value))
-    while len(dumped) > limit and fields:
-        part, key = max(fields, key=lambda field: len(field[0][field[1]]))
-        target = len(part[key]) - (len(dumped) - limit)
-        if target < _MIN_SHORTENED_LENGTH:
-            part[key] = shorten_middle(part[key], _MIN_SHORTENED_LENGTH)
-            fields.remove((part, key))
-        else:
-            part[key] = shorten_middle(part[key], target)
-        dumped = _dump(value)
-    # Too many messages to fit even shortened: cut the JSON itself, which a
-    # backend may then fail to parse.
-    return dumped if len(dumped) <= limit else shorten_middle(dumped, limit)
-
-
-def _text_fields(value: Sequence[Any]) -> Iterator[tuple[Part, str]]:
-    for element in value:
-        for part in element.get("parts", [element]):
-            for key in _TEXT_KEYS:
-                if isinstance(part.get(key), str):
-                    yield part, key
-
-
-def _dump(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)

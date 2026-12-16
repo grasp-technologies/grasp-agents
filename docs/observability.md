@@ -46,8 +46,7 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
   exporter wrapped in `PhoenixSpanExporter` and `FilteringExporter`.
   - The exporter sends the header `x-project-name: <project_name>`, which picks
     the Phoenix project, and `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names
-    another server than the collector's (other headers come from
-    `OTEL_EXPORTER_OTLP_HEADERS`).
+    another server than the collector's.
   - `PhoenixSpanExporter` adds the OpenInference names Phoenix reads that the
     GenAI conventions lack. On step spans it moves a one-text input or output
     message to `input.value` / `output.value` (`text/plain`), which Phoenix
@@ -65,7 +64,9 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
 
 **Spans.** Spans use the OpenTelemetry
 [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai),
-so any backend that reads them shows grasp-agents traces.
+with the attribute names of `opentelemetry-semantic-conventions`
+(`opentelemetry.semconv._incubating.attributes.gen_ai_attributes`), so any
+backend that reads them shows grasp-agents traces.
 
 `@traced(name=, version=, span_kind=)` wraps `Processor.run_stream`
 (`processor`), `AgentLoop` LLM calls (`generate`,
@@ -93,9 +94,9 @@ JSON keeps non-ASCII text as written.
 | Attribute | Value |
 |---|---|
 | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, else the configured name), the requested model |
-| `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.reasoning.level` | when set (`reasoning.level` from `reasoning_effort` or `reasoning.effort`) |
+| `gen_ai.request.max_tokens`, `.temperature`, `.top_p` | when set |
 | `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response |
-| `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
+| `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_creation.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
 | `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). Images and files are named, not copied |
 
 A provider error sets the span's status to ERROR, with the SDK exception's

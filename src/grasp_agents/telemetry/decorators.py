@@ -10,7 +10,7 @@ import inspect
 import json
 import os
 import re
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
 from functools import wraps
@@ -22,6 +22,19 @@ from opentelemetry import trace
 from opentelemetry.context import (
     _SUPPRESS_INSTRUMENTATION_KEY,  # ruff: ignore[import-private-name] # pyright: ignore[reportPrivateUsage]
     Context,
+)
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # ruff: ignore[import-private-name]
+    GEN_AI_AGENT_NAME,
+    GEN_AI_CONVERSATION_ID,
+    GEN_AI_INPUT_MESSAGES,
+    GEN_AI_OPERATION_NAME,
+    GEN_AI_OUTPUT_MESSAGES,
+    GEN_AI_SYSTEM_INSTRUCTIONS,
+    GEN_AI_TOOL_CALL_ARGUMENTS,
+    GEN_AI_TOOL_CALL_ID,
+    GEN_AI_TOOL_CALL_RESULT,
+    GEN_AI_TOOL_NAME,
+    GEN_AI_TOOL_TYPE,
 )
 from opentelemetry.trace.propagation import set_span_in_context
 from pydantic import BaseModel
@@ -51,8 +64,7 @@ class SpanKind(StrEnum):
 
 # ---------------------------------------------------------------------------
 # Span attribute keys
-# The GenAI conventions' names (telemetry/gen_ai.py) where they exist; grasp.*
-# for what they have no name for.
+# Align with gen_ai.* where applicable; use grasp.* for framework-specific.
 # ---------------------------------------------------------------------------
 
 ATTR_SPAN_KIND = "grasp.span.kind"
@@ -65,10 +77,11 @@ _OPERATION_BY_KIND = {
     "workflow": gen_ai.INVOKE_WORKFLOW,
     "tool": gen_ai.EXECUTE_TOOL,
 }
-# Framework arguments of a tool call, left out of the recorded tool arguments.
 _TOOL_FRAMEWORK_KWARGS = frozenset(
     {"ctx", "exec_id", "progress_callback", "path", "agent_ctx"}
 )
+_SHORTENABLE_TEXT_KEYS = ("content", "arguments", "response")
+_MIN_SHORTENED_TEXT_LENGTH = 200
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -103,10 +116,68 @@ def _to_plain(obj: Any, exclude_fields: set[str] | None = None) -> Any:
     return obj
 
 
+def _read_attribute_length_limit() -> int | None:
+    limit_str = os.getenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT")
+    if not limit_str:
+        return None
+    try:
+        limit = int(limit_str)
+    except ValueError:
+        return None
+    return limit if limit > 0 else None
+
+
 def _truncate_if_needed(json_str: str) -> str:
-    # Fitted within the limit so the SDK's own head-only cap never fires.
-    limit = gen_ai.attribute_length_limit()
-    return json_str if limit is None else gen_ai.shorten_middle(json_str, limit)
+    limit = _read_attribute_length_limit()
+    return json_str if limit is None else _shorten_middle(json_str, limit)
+
+
+def _shorten_middle(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    # Keep the head AND tail, dropping the middle: the start and end of a
+    # prompt/response carry the most signal (the bulk is usually repetitive
+    # context). Fitted within `limit` so the SDK's own head-only cap never fires.
+    marker = f" …[{len(text) - limit} chars]… "
+    keep = limit - len(marker)
+    if keep <= 0:
+        # Limit too small to fit a head…tail marker — fall back to a head clip.
+        return text[:limit]
+    head, tail = keep // 2, keep - keep // 2
+    # Removing head+tail (not just the over-limit slice) raises the true omitted
+    # count; recompute the marker so the result still fits within `limit`.
+    marker = f" …[{len(text) - head - tail} chars]… "
+    keep = max(0, limit - len(marker))
+    head, tail = keep // 2, keep - keep // 2
+    return (text[:head] + marker + text[len(text) - tail :])[:limit]
+
+
+def _dump_within_length_limit(messages: list[Any]) -> str:
+    dumped = json.dumps(messages, ensure_ascii=False)
+    limit = _read_attribute_length_limit()
+    if limit is None or len(dumped) <= limit:
+        return dumped
+    text_fields = list(_iter_shortenable_text_fields(messages))
+    while len(dumped) > limit and text_fields:
+        part, key = max(text_fields, key=lambda field: len(field[0][field[1]]))
+        target = len(part[key]) - (len(dumped) - limit)
+        if target < _MIN_SHORTENED_TEXT_LENGTH:
+            part[key] = _shorten_middle(part[key], _MIN_SHORTENED_TEXT_LENGTH)
+            text_fields.remove((part, key))
+        else:
+            part[key] = _shorten_middle(part[key], target)
+        dumped = json.dumps(messages, ensure_ascii=False)
+    return dumped if len(dumped) <= limit else _shorten_middle(dumped, limit)
+
+
+def _iter_shortenable_text_fields(
+    messages: Sequence[Any],
+) -> Iterator[tuple[dict[str, Any], str]]:
+    for message in messages:
+        for part in message.get("parts", [message]):
+            for key in _SHORTENABLE_TEXT_KEYS:
+                if isinstance(part.get(key), str):
+                    yield part, key
 
 
 def _should_send_prompts() -> bool:
@@ -192,16 +263,16 @@ def _set_span_attributes(
         span.set_attribute(ATTR_SPAN_KIND, span_kind.value)
         span.set_attribute(ATTR_ENTITY_NAME, entity_name)
     else:
-        span.set_attribute(gen_ai.OPERATION_NAME, operation)
+        span.set_attribute(GEN_AI_OPERATION_NAME, operation)
         name = getattr(instance, "name", None) or entity_name
         if span_kind == SpanKind.TOOL:
-            span.set_attribute(gen_ai.TOOL_NAME, name)
-            span.set_attribute(gen_ai.TOOL_TYPE, "function")
+            span.set_attribute(GEN_AI_TOOL_NAME, name)
+            span.set_attribute(GEN_AI_TOOL_TYPE, "function")
             call_id = getattr(kwargs.get("agent_ctx"), "tool_call_id", None)
             if call_id:
-                span.set_attribute(gen_ai.TOOL_CALL_ID, call_id)
+                span.set_attribute(GEN_AI_TOOL_CALL_ID, call_id)
         else:
-            span.set_attribute(gen_ai.AGENT_NAME, name)
+            span.set_attribute(GEN_AI_AGENT_NAME, name)
     if version:
         span.set_attribute(ATTR_ENTITY_VERSION, version)
 
@@ -285,7 +356,7 @@ def derive_session_span_context(session_key: str) -> Context:
     return set_span_in_context(trace.NonRecordingSpan(span_context))
 
 
-_DEFAULT_SESSION_ID_ATTRIBUTES = (gen_ai.CONVERSATION_ID,)
+_DEFAULT_SESSION_ID_ATTRIBUTES = (GEN_AI_CONVERSATION_ID,)
 
 
 def _session_id_attribute_keys() -> tuple[str, ...]:
@@ -413,6 +484,16 @@ def _dump_json(value: Any, exclude_fields: set[str] | None = None) -> str:
     )
 
 
+def _read_tool_input(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    if args:
+        return args[0]
+    if "inp" in kwargs:
+        return kwargs["inp"]
+    return {
+        key: value for key, value in kwargs.items() if key not in _TOOL_FRAMEWORK_KWARGS
+    }
+
+
 def _handle_span_input(
     span: trace.Span,
     span_kind: SpanKind,
@@ -424,25 +505,15 @@ def _handle_span_input(
         return
     try:
         if span_kind == SpanKind.TOOL:
-            call_arguments = {
-                key: value
-                for key, value in kwargs.items()
-                if key not in _TOOL_FRAMEWORK_KWARGS
-            }
-            # ``run`` / ``run_stream`` take the input as ``inp``, by position or
-            # keyword; ``__call__`` takes its fields as keywords.
-            tool_input = args[0] if args else call_arguments.get("inp", call_arguments)
-            arguments = _dump_json(tool_input, exclude_fields)
+            arguments = _dump_json(_read_tool_input(args, kwargs), exclude_fields)
             span.set_attribute(
-                gen_ai.TOOL_CALL_ARGUMENTS, _truncate_if_needed(arguments)
+                GEN_AI_TOOL_CALL_ARGUMENTS, _truncate_if_needed(arguments)
             )
         else:
             text = _dump_json({"args": list(args), "kwargs": kwargs}, exclude_fields)
             span.set_attribute(
-                gen_ai.INPUT_MESSAGES,
-                gen_ai.dump_within_limit(
-                    gen_ai.text_message("user", text), gen_ai.attribute_length_limit()
-                ),
+                GEN_AI_INPUT_MESSAGES,
+                _dump_within_length_limit(gen_ai.text_message("user", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
@@ -457,17 +528,16 @@ def _handle_span_output(span: trace.Span, span_kind: SpanKind, res: Any) -> None
     try:
         text = _dump_json(res)
         if span_kind == SpanKind.TOOL:
-            span.set_attribute(gen_ai.TOOL_CALL_RESULT, _truncate_if_needed(text))
+            span.set_attribute(GEN_AI_TOOL_CALL_RESULT, _truncate_if_needed(text))
         else:
             span.set_attribute(
-                gen_ai.OUTPUT_MESSAGES,
-                gen_ai.dump_within_limit(
-                    gen_ai.text_message("assistant", text),
-                    gen_ai.attribute_length_limit(),
-                ),
+                GEN_AI_OUTPUT_MESSAGES,
+                _dump_within_length_limit(gen_ai.text_message("assistant", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
-        # See _handle_span_input.
+        # Telemetry serialization must never fail the traced call. json.dumps
+        # raises ValueError on circular refs and RecursionError on deeply
+        # nested payloads; _to_plain can raise either too.
         span.record_exception(e)
 
 
@@ -477,20 +547,12 @@ def _handle_span_output(span: trace.Span, span_kind: SpanKind, res: Any) -> None
 
 
 @contextmanager
-def chat_span(
+def start_chat_span(
     model: str,
     provider: str | None,
     settings: Mapping[str, Any],
     input_items: Sequence[InputItem],
 ) -> Generator[trace.Span, None, None]:
-    """
-    Record one attempt at a provider as a GenAI ``chat`` span, ended on exit.
-
-    The span is not made current: run only the SDK call under
-    :func:`provider_call`, so spans a caller opens while consuming a stream
-    are not its children. An exception leaving the block sets the status to
-    ERROR, named after the SDK error it was mapped from.
-    """
     if not _tracing_enabled():
         yield trace.INVALID_SPAN
         return
@@ -501,31 +563,31 @@ def chat_span(
     )
     try:
         if span.is_recording() and _should_send_prompts():
-            limit = gen_ai.attribute_length_limit()
             system_instructions, messages = gen_ai.to_input_messages(input_items)
             if system_instructions:
                 span.set_attribute(
-                    gen_ai.SYSTEM_INSTRUCTIONS,
-                    gen_ai.dump_within_limit(system_instructions, limit),
+                    GEN_AI_SYSTEM_INSTRUCTIONS,
+                    _dump_within_length_limit(system_instructions),
                 )
             span.set_attribute(
-                gen_ai.INPUT_MESSAGES, gen_ai.dump_within_limit(messages, limit)
+                GEN_AI_INPUT_MESSAGES, _dump_within_length_limit(messages)
             )
         yield span
     except Exception as e:
-        error = e.__cause__ if isinstance(e.__cause__, Exception) else e
+        sdk_error = e.__cause__ if isinstance(e.__cause__, Exception) else e
         span.set_status(
-            trace.Status(trace.StatusCode.ERROR, f"{type(error).__name__}: {error}")
+            trace.Status(
+                trace.StatusCode.ERROR, f"{type(sdk_error).__name__}: {sdk_error}"
+            )
         )
-        span.record_exception(error)
+        span.record_exception(sdk_error)
         raise
     finally:
         span.end()
 
 
 @contextmanager
-def provider_call(span: trace.Span) -> Generator[None, None, None]:
-    """Make ``span`` current for the SDK call, with provider instrumentation off."""
+def calling_provider_in(span: trace.Span) -> Generator[None, None, None]:
     with (
         trace.use_span(span, record_exception=False, set_status_on_exception=False),
         _suppressed_instrumentation(),
@@ -539,10 +601,8 @@ def record_chat_response(span: trace.Span, response: Response) -> None:
     span.set_attributes(gen_ai.response_attributes(response))
     if _should_send_prompts():
         span.set_attribute(
-            gen_ai.OUTPUT_MESSAGES,
-            gen_ai.dump_within_limit(
-                gen_ai.to_output_messages(response), gen_ai.attribute_length_limit()
-            ),
+            GEN_AI_OUTPUT_MESSAGES,
+            _dump_within_length_limit(gen_ai.to_output_messages(response)),
         )
 
 

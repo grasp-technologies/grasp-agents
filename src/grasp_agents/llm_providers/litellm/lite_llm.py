@@ -171,6 +171,9 @@ class LiteLLM(CloudLLM):
         # payloads it returns; on a cloud platform, the model's vendor.
         return self._vendor
 
+    def _resolve_provider_name(self) -> str | None:
+        return self.api_provider.get("name") if self.api_provider else None
+
     def get_supported_openai_params(self) -> list[Any] | None:
         return get_supported_openai_params(  # type: ignore[no-untyped-call]
             model=self.model_name, request_type="chat_completion"

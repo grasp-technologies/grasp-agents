@@ -3,6 +3,14 @@ from collections.abc import Sequence
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # ruff: ignore[import-private-name]
+    GEN_AI_INPUT_MESSAGES,
+    GEN_AI_OPERATION_NAME,
+    GEN_AI_OUTPUT_MESSAGES,
+    GEN_AI_PROVIDER_NAME,
+    GEN_AI_SYSTEM,
+    GEN_AI_TOOL_CALL_ARGUMENTS,
+)
 from opentelemetry.util.types import Attributes, AttributeValue
 
 from . import gen_ai
@@ -31,8 +39,8 @@ LLM_PROVIDER_NAMES = {
 CLOUD_PROVIDERS_NAMES = {"metadata.google.internal"}
 
 _IO_KEYS = (
-    (gen_ai.INPUT_MESSAGES, "input.value", "input.mime_type"),
-    (gen_ai.OUTPUT_MESSAGES, "output.value", "output.mime_type"),
+    (GEN_AI_INPUT_MESSAGES, "input.value", "input.mime_type"),
+    (GEN_AI_OUTPUT_MESSAGES, "output.value", "output.mime_type"),
 )
 _OPENINFERENCE_SPAN_KIND = "openinference.span.kind"
 
@@ -56,7 +64,7 @@ class FilteringExporter(SpanExporter):
 
     def _filter_based_on_llm_provider(self, attrs: Attributes) -> bool:
         attrs = attrs or {}
-        provider = attrs.get(gen_ai.SYSTEM, "") or attrs.get(gen_ai.PROVIDER_NAME, "")
+        provider = attrs.get(GEN_AI_SYSTEM, "") or attrs.get(GEN_AI_PROVIDER_NAME, "")
         return provider not in self._llm_provider_blocklist
 
     def _filter_based_on_attrs(self, attrs: Attributes) -> bool:
@@ -71,14 +79,9 @@ class FilteringExporter(SpanExporter):
     def export(self, spans: Sequence[ReadableSpan]):
         keep: list[ReadableSpan] = []
         for s in spans:
-            # The blocklist is for provider instrumentation that duplicates a
-            # call; grasp-agents' own chat spans are the call's record.
-            own = (
-                s.instrumentation_scope is not None
-                and s.instrumentation_scope.name == TRACER_NAME
-            )
             if self._filter_based_on_attrs(s.attributes) and (
-                own or self._filter_based_on_llm_provider(s.attributes)
+                _is_grasp_agents_span(s)
+                or self._filter_based_on_llm_provider(s.attributes)
             ):
                 keep.append(s)
 
@@ -91,8 +94,12 @@ class FilteringExporter(SpanExporter):
         return self._inner.force_flush(timeout_millis)
 
 
-def _single_text(messages_json: AttributeValue | None) -> str | None:
-    """The text of a one-message, one-text-part messages value, else None."""
+def _is_grasp_agents_span(span: ReadableSpan) -> bool:
+    scope = span.instrumentation_scope
+    return scope is not None and scope.name == TRACER_NAME
+
+
+def _read_single_text(messages_json: AttributeValue | None) -> str | None:
     if not isinstance(messages_json, str):
         return None
     try:
@@ -108,17 +115,16 @@ def _single_text(messages_json: AttributeValue | None) -> str | None:
 
 def _add_phoenix_attributes(span: ReadableSpan) -> ReadableSpan:
     attributes = dict(span.attributes or {})
-    operation = attributes.get(gen_ai.OPERATION_NAME)
+    operation = attributes.get(GEN_AI_OPERATION_NAME)
     if operation == gen_ai.CHAT:
         return span
     for messages_key, value_key, mime_type_key in _IO_KEYS:
-        text = _single_text(attributes.get(messages_key))
+        text = _read_single_text(attributes.get(messages_key))
         if text is not None and value_key not in attributes:
             del attributes[messages_key]
             attributes[value_key] = text
-            # A value cut at the attribute length limit is no longer valid JSON.
             attributes[mime_type_key] = "text/plain"
-    arguments = attributes.get(gen_ai.TOOL_CALL_ARGUMENTS)
+    arguments = attributes.get(GEN_AI_TOOL_CALL_ARGUMENTS)
     if arguments is not None and "input.value" not in attributes:
         attributes["input.value"] = arguments
         attributes["input.mime_type"] = "text/plain"
@@ -145,19 +151,6 @@ def _add_phoenix_attributes(span: ReadableSpan) -> ReadableSpan:
 
 
 class PhoenixSpanExporter(SpanExporter):
-    """
-    Adds the OpenInference names Phoenix reads that the GenAI conventions
-    lack, then exports to ``inner``:
-
-    - a step span's one-text input or output message moves to
-      ``input.value`` / ``output.value`` (``text/plain``), which Phoenix shows
-      as the span's input and output and in Sessions;
-    - a tool's ``gen_ai.tool.call.arguments`` is copied to ``input.value``;
-    - workflow and task spans are marked ``CHAIN``.
-
-    ``chat`` spans pass unchanged: Phoenix converts their GenAI names itself.
-    """
-
     def __init__(self, inner: SpanExporter):
         self._inner = inner
 
