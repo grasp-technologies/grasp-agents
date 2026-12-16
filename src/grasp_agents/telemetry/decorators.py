@@ -74,6 +74,8 @@ class SpanKind(StrEnum):
 
 ATTR_SPAN_KIND = "grasp.span.kind"
 ATTR_ENTITY_NAME = "grasp.entity.name"
+ATTR_ENTITY_INPUT = "grasp.entity.input"
+ATTR_ENTITY_OUTPUT = "grasp.entity.output"
 ATTR_ENTITY_VERSION = "grasp.entity.version"
 ATTR_FAILED_ATTEMPTS = "grasp.processor.failed_attempts"
 
@@ -489,6 +491,10 @@ def _dump_json(value: Any, exclude_fields: set[str] | None = None) -> str:
     )
 
 
+def _to_text(value: Any, exclude_fields: set[str] | None = None) -> str:
+    return value if isinstance(value, str) else _dump_json(value, exclude_fields)
+
+
 def _read_tool_input(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     if args:
         return args[0]
@@ -504,7 +510,8 @@ def _handle_span_input(
     span_kind: SpanKind,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
-    exclude_fields: set[str] | None = None,
+    exclude_fields: set[str] | None,
+    read_input: Callable[..., Any] | None,
 ) -> None:
     if not span.is_recording() or not _should_send_prompts():
         return
@@ -515,7 +522,12 @@ def _handle_span_input(
                 GEN_AI_TOOL_CALL_ARGUMENTS, _truncate_if_needed(arguments)
             )
         else:
-            text = _dump_json({"args": list(args), "kwargs": kwargs}, exclude_fields)
+            call = _dump_json({"args": list(args), "kwargs": kwargs}, exclude_fields)
+            if read_input is None:
+                text = call
+            else:
+                span.set_attribute(ATTR_ENTITY_INPUT, _truncate_if_needed(call))
+                text = _to_text(read_input(*args, **kwargs), exclude_fields)
             span.set_attribute(
                 GEN_AI_INPUT_MESSAGES,
                 _dump_within_length_limit(gen_ai.to_text_messages("user", text)),
@@ -527,14 +539,26 @@ def _handle_span_input(
         span.record_exception(e)
 
 
-def _handle_span_output(span: trace.Span, span_kind: SpanKind, res: Any) -> None:
+def _handle_span_output(
+    span: trace.Span,
+    span_kind: SpanKind,
+    res: Any,
+    read_output: Callable[[Any], Any] | None,
+) -> None:
     if not span.is_recording() or not _should_send_prompts():
         return
     try:
-        text = _dump_json(res)
         if span_kind == SpanKind.TOOL:
-            span.set_attribute(GEN_AI_TOOL_CALL_RESULT, _truncate_if_needed(text))
+            span.set_attribute(
+                GEN_AI_TOOL_CALL_RESULT, _truncate_if_needed(_dump_json(res))
+            )
         else:
+            result = _dump_json(res)
+            if read_output is None:
+                text = result
+            else:
+                span.set_attribute(ATTR_ENTITY_OUTPUT, _truncate_if_needed(result))
+                text = _to_text(read_output(res))
             span.set_attribute(
                 GEN_AI_OUTPUT_MESSAGES,
                 _dump_within_length_limit(gen_ai.to_text_messages("assistant", text)),
@@ -683,6 +707,8 @@ def _entity_method[F: Callable[..., Any]](
     name: str | None = None,
     version: int | None = None,
     span_kind: SpanKind = SpanKind.TASK,
+    read_input: Callable[..., Any] | None = None,
+    read_output: Callable[[Any], Any] | None = None,
 ) -> Callable[[F], F]:
     def decorate(fn: F) -> F:
         is_async = _is_async(fn)
@@ -714,7 +740,12 @@ def _entity_method[F: Callable[..., Any]](
                         )
                         _apply_caller_span_overrides(span, kwargs)
                         _handle_span_input(
-                            span, resolved_kind, input_args, kwargs, exclude_fields
+                            span,
+                            resolved_kind,
+                            input_args,
+                            kwargs,
+                            exclude_fields,
+                            read_input,
                         )
                         # Track only the LAST item — buffering every yielded
                         # event multiplies memory by the tracing nesting depth.
@@ -734,7 +765,9 @@ def _entity_method[F: Callable[..., Any]](
                             raise
                         finally:
                             if has_items:
-                                _handle_span_output(span, resolved_kind, last_item)
+                                _handle_span_output(
+                                    span, resolved_kind, last_item, read_output
+                                )
 
                 return cast("F", async_gen_wrap)
 
@@ -759,11 +792,16 @@ def _entity_method[F: Callable[..., Any]](
                     )
                     _apply_caller_span_overrides(span, kwargs)
                     _handle_span_input(
-                        span, resolved_kind, input_args, kwargs, exclude_fields
+                        span,
+                        resolved_kind,
+                        input_args,
+                        kwargs,
+                        exclude_fields,
+                        read_input,
                     )
                     try:
                         res = await fn(*args, **kwargs)
-                        _handle_span_output(span, resolved_kind, res)
+                        _handle_span_output(span, resolved_kind, res, read_output)
                         return res
                     except Exception as e:
                         span.set_status(trace.Status(trace.StatusCode.ERROR, str(e)))
@@ -798,7 +836,12 @@ def _entity_method[F: Callable[..., Any]](
                     )
                     _apply_caller_span_overrides(span, kwargs)
                     _handle_span_input(
-                        span, resolved_kind, input_args, kwargs, exclude_fields
+                        span,
+                        resolved_kind,
+                        input_args,
+                        kwargs,
+                        exclude_fields,
+                        read_input,
                     )
                     # Track only the LAST item — see the async generator path.
                     last_item: Any = None
@@ -815,7 +858,9 @@ def _entity_method[F: Callable[..., Any]](
                         raise
                     finally:
                         if has_items:
-                            _handle_span_output(span, resolved_kind, last_item)
+                            _handle_span_output(
+                                span, resolved_kind, last_item, read_output
+                            )
 
             return cast("F", sync_gen_wrap)
 
@@ -840,11 +885,11 @@ def _entity_method[F: Callable[..., Any]](
                 )
                 _apply_caller_span_overrides(span, kwargs)
                 _handle_span_input(
-                    span, resolved_kind, input_args, kwargs, exclude_fields
+                    span, resolved_kind, input_args, kwargs, exclude_fields, read_input
                 )
                 try:
                     res = fn(*args, **kwargs)
-                    _handle_span_output(span, resolved_kind, res)
+                    _handle_span_output(span, resolved_kind, res, read_output)
                     return res
                 except Exception as e:
                     span.set_status(trace.Status(trace.StatusCode.ERROR, str(e)))
@@ -887,6 +932,9 @@ def traced[F: Callable[..., Any]](
     name: str | None = ...,
     version: int | None = ...,
     span_kind: SpanKind = ...,
+    *,
+    read_input: Callable[..., Any] | None = ...,
+    read_output: Callable[[Any], Any] | None = ...,
 ) -> Callable[[F], F]: ...
 
 
@@ -905,6 +953,9 @@ def traced[F: Callable[..., Any], T: type](
     version: int | None = None,
     span_kind: SpanKind = SpanKind.TASK,
     method_name: str | None = None,
+    *,
+    read_input: Callable[..., Any] | None = None,
+    read_output: Callable[[Any], Any] | None = None,
 ) -> Callable[[F], F] | Callable[[T], T]:
     """
     Trace a function or class method with an OTel span.
@@ -913,9 +964,21 @@ def traced[F: Callable[..., Any], T: type](
     takes precedence over the *span_kind* argument.  Use the decorator
     parameter for methods decorated directly; use the class attribute for
     inherited methods that need different kinds in subclasses.
+
+    *read_input* gets the call's arguments (without ``self``) and
+    *read_output* its result (a generator's last item). What they return
+    becomes the text of the input and output messages: a string as is,
+    anything else as JSON. The call's arguments and result then also go to
+    ``grasp.entity.input`` and ``grasp.entity.output``.
     """
     if method_name is None:
-        return _entity_method(name=name, version=version, span_kind=span_kind)
+        return _entity_method(
+            name=name,
+            version=version,
+            span_kind=span_kind,
+            read_input=read_input,
+            read_output=read_output,
+        )
     return _entity_class(
         name=name,
         version=version,
