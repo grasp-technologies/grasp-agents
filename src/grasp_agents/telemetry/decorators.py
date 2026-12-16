@@ -1,7 +1,8 @@
 """
 Tracing decorators using raw OpenTelemetry API.
 
-Follows the OTel library instrumentation pattern: depends only on opentelemetry-api.
+Follows the OTel library instrumentation pattern: depends on the OpenTelemetry
+API packages, not the SDK.
 If no TracerProvider is configured by the application, all spans are no-ops.
 """
 
@@ -13,7 +14,7 @@ import re
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
-from functools import wraps
+from functools import cache, wraps
 from logging import getLogger
 from typing import Any, cast, overload
 
@@ -37,6 +38,10 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # 
     GEN_AI_TOOL_TYPE,
 )
 from opentelemetry.trace.propagation import set_span_in_context
+from opentelemetry.util.genai.handler import TelemetryHandler
+from opentelemetry.util.genai.invocation import InferenceInvocation
+from opentelemetry.util.genai.types import Error
+from opentelemetry.util.genai.utils import fq_exception_type
 from pydantic import BaseModel
 
 from grasp_agents.types.items import InputItem
@@ -513,7 +518,7 @@ def _handle_span_input(
             text = _dump_json({"args": list(args), "kwargs": kwargs}, exclude_fields)
             span.set_attribute(
                 GEN_AI_INPUT_MESSAGES,
-                _dump_within_length_limit(gen_ai.text_message("user", text)),
+                _dump_within_length_limit(gen_ai.to_text_messages("user", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
@@ -532,7 +537,7 @@ def _handle_span_output(span: trace.Span, span_kind: SpanKind, res: Any) -> None
         else:
             span.set_attribute(
                 GEN_AI_OUTPUT_MESSAGES,
-                _dump_within_length_limit(gen_ai.text_message("assistant", text)),
+                _dump_within_length_limit(gen_ai.to_text_messages("assistant", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
@@ -546,63 +551,103 @@ def _handle_span_output(span: trace.Span, span_kind: SpanKind, res: Any) -> None
 # ---------------------------------------------------------------------------
 
 
+@cache
+def _get_telemetry_handler() -> TelemetryHandler:
+    return TelemetryHandler(instrumentation_scope_name=TRACER_NAME)
+
+
 @contextmanager
 def start_chat_span(
     model: str,
     provider: str | None,
     settings: Mapping[str, Any],
     input_items: Sequence[InputItem],
-) -> Generator[trace.Span, None, None]:
+) -> Generator[InferenceInvocation | None, None, None]:
     if not _tracing_enabled():
-        yield trace.INVALID_SPAN
+        yield None
         return
-    span = trace.get_tracer(TRACER_NAME).start_span(
-        f"{gen_ai.CHAT} {model}",
-        kind=trace.SpanKind.CLIENT,
-        attributes=gen_ai.request_attributes(model, provider, settings),
+    invocation = _get_telemetry_handler().inference(
+        gen_ai.to_standard_provider_name(provider), request_model=model
     )
+    # Current only while calling the provider: see calling_provider_in.
+    invocation.suspend()
     try:
-        if span.is_recording() and _should_send_prompts():
-            system_instructions, messages = gen_ai.to_input_messages(input_items)
-            if system_instructions:
-                span.set_attribute(
-                    GEN_AI_SYSTEM_INSTRUCTIONS,
-                    _dump_within_length_limit(system_instructions),
-                )
-            span.set_attribute(
-                GEN_AI_INPUT_MESSAGES, _dump_within_length_limit(messages)
-            )
-        yield span
+        _record_chat_request(invocation, settings, input_items)
+        yield invocation
     except Exception as e:
         sdk_error = e.__cause__ if isinstance(e.__cause__, Exception) else e
-        span.set_status(
-            trace.Status(
-                trace.StatusCode.ERROR, f"{type(sdk_error).__name__}: {sdk_error}"
+        invocation.span.record_exception(sdk_error)
+        invocation.fail(
+            Error(
+                message=f"{type(sdk_error).__name__}: {sdk_error}",
+                type=fq_exception_type(sdk_error),
+                exception=sdk_error,
             )
         )
-        span.record_exception(sdk_error)
         raise
     finally:
-        span.end()
+        invocation.stop()
+
+
+def _record_chat_request(
+    invocation: InferenceInvocation,
+    settings: Mapping[str, Any],
+    input_items: Sequence[InputItem],
+) -> None:
+    invocation.temperature = settings.get("temperature")
+    invocation.top_p = settings.get("top_p")
+    invocation.max_tokens = (
+        settings.get("max_tokens")
+        or settings.get("max_output_tokens")
+        or settings.get("max_completion_tokens")
+    )
+    invocation.reasoning_level = gen_ai.read_reasoning_level(settings)
+    if invocation.span.is_recording() and _should_send_prompts():
+        system_instructions, messages = gen_ai.to_input_messages(input_items)
+        if system_instructions:
+            invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = (
+                _dump_within_length_limit(system_instructions)
+            )
+        invocation.attributes[GEN_AI_INPUT_MESSAGES] = _dump_within_length_limit(
+            messages
+        )
 
 
 @contextmanager
-def calling_provider_in(span: trace.Span) -> Generator[None, None, None]:
-    with (
-        trace.use_span(span, record_exception=False, set_status_on_exception=False),
-        _suppressed_instrumentation(),
-    ):
+def calling_provider_in(
+    invocation: InferenceInvocation | None,
+) -> Generator[None, None, None]:
+    if invocation is None:
+        yield
+        return
+    with invocation.activate(), _suppressed_instrumentation():
         yield
 
 
-def record_chat_response(span: trace.Span, response: Response) -> None:
-    if not span.is_recording():
+def record_chat_response(
+    invocation: InferenceInvocation | None, response: Response
+) -> None:
+    if invocation is None:
         return
-    span.set_attributes(gen_ai.response_attributes(response))
-    if _should_send_prompts():
-        span.set_attribute(
-            GEN_AI_OUTPUT_MESSAGES,
-            _dump_within_length_limit(gen_ai.to_output_messages(response)),
+    invocation.response_model_name = response.model
+    invocation.response_id = response.id
+    invocation.finish_reasons = [gen_ai.map_finish_reason(response)]
+    usage = response.usage
+    if usage is not None:
+        invocation.input_tokens = usage.input_tokens
+        invocation.output_tokens = usage.output_tokens
+        invocation.cache_read_input_tokens = (
+            usage.input_tokens_details.cached_tokens or None
+        )
+        invocation.cache_write_input_tokens = (
+            usage.input_tokens_details.cache_write_tokens or None
+        )
+        invocation.thinking_tokens = (
+            usage.output_tokens_details.reasoning_tokens or None
+        )
+    if invocation.span.is_recording() and _should_send_prompts():
+        invocation.attributes[GEN_AI_OUTPUT_MESSAGES] = _dump_within_length_limit(
+            gen_ai.to_output_messages(response)
         )
 
 

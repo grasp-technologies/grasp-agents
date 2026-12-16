@@ -23,6 +23,7 @@ dependencies = [
     "pydantic>=2.11,<3",
     "opentelemetry-sdk>=1.37.0,<2",
     "opentelemetry-semantic-conventions>=0.65b0,<1",
+    "opentelemetry-util-genai>=1.3b0,<1.4",
     "rich>=14.0,<15",
     "python-dotenv>=1.0,<2",
 ]

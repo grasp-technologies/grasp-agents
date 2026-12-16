@@ -10,7 +10,7 @@ from functools import cache
 from typing import Any, ClassVar, NoReturn, Required, TypedDict
 
 import httpx
-from opentelemetry.trace import Span
+from opentelemetry.util.genai.invocation import InferenceInvocation
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, with_config
 
 from grasp_agents import grasp_logging
@@ -432,16 +432,16 @@ class CloudLLM(LLM):
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> Response:
-        with self._start_chat_span(input, extra_llm_settings) as span:
+        with self._start_chat_span(input, extra_llm_settings) as invocation:
             response = await self._call_provider(
-                span,
+                invocation,
                 input,
                 tools=tools,
                 output_schema=output_schema,
                 tool_choice=tool_choice,
                 **extra_llm_settings,
             )
-            record_chat_response(span, response)
+            record_chat_response(invocation, response)
         return response
 
     async def _generate_response_stream_once(
@@ -453,9 +453,9 @@ class CloudLLM(LLM):
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> AsyncIterator[LlmEvent]:
-        with self._start_chat_span(input, extra_llm_settings) as span:
+        with self._start_chat_span(input, extra_llm_settings) as invocation:
             async for event in self._call_provider_stream(
-                span,
+                invocation,
                 input,
                 tools=tools,
                 output_schema=output_schema,
@@ -463,12 +463,12 @@ class CloudLLM(LLM):
                 **extra_llm_settings,
             ):
                 if isinstance(event, (ResponseCompleted, ResponseIncomplete)):
-                    record_chat_response(span, event.response)
+                    record_chat_response(invocation, event.response)
                 yield event  # ruff: ignore[yield-in-context-manager-in-async-generator]
 
     def _start_chat_span(
         self, input_items: Sequence[InputItem], extra_llm_settings: Mapping[str, Any]
-    ) -> AbstractContextManager[Span]:
+    ) -> AbstractContextManager[InferenceInvocation | None]:
         settings = {**(self.llm_settings or {}), **extra_llm_settings}
         return start_chat_span(
             self.model_name, self._resolve_provider_name(), settings, input_items
@@ -476,7 +476,7 @@ class CloudLLM(LLM):
 
     async def _call_provider(
         self,
-        span: Span,
+        invocation: InferenceInvocation | None,
         input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
@@ -512,7 +512,7 @@ class CloudLLM(LLM):
 
         t0 = time.monotonic()
         try:
-            with calling_provider_in(span):
+            with calling_provider_in(invocation):
                 raw = await self._get_api_response(**api_kwargs, **extra_settings)
         except Exception as err:
             self._raise_mapped(err, output_schema=output_schema)
@@ -548,7 +548,7 @@ class CloudLLM(LLM):
 
     async def _call_provider_stream(
         self,
-        span: Span,
+        invocation: InferenceInvocation | None,
         input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
@@ -585,7 +585,7 @@ class CloudLLM(LLM):
 
         t0 = time.monotonic()
         try:
-            with calling_provider_in(span):
+            with calling_provider_in(invocation):
                 api_stream = await self._get_api_stream(**api_kwargs, **extra_settings)
         except Exception as err:
             self._raise_mapped(err, output_schema=output_schema)
@@ -599,7 +599,7 @@ class CloudLLM(LLM):
         stream_error: LlmErrorEvent | None = None
         while True:
             try:
-                with calling_provider_in(span):
+                with calling_provider_in(invocation):
                     event = await anext(event_stream)
             except StopAsyncIteration:
                 break

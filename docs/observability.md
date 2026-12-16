@@ -89,20 +89,25 @@ exception recorded) and `gen_ai.conversation.id` (the session key, see below).
 JSON keeps non-ASCII text as written.
 
 **Model calls.** Each attempt at a provider, retries included, is one `chat
-{model}` span (kind `CLIENT`) under the step that made it:
+{model}` span (kind `CLIENT`) under the step that made it, written with the
+`TelemetryHandler` of `opentelemetry-util-genai`. Its message-content setting
+(`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`) is not used: grasp-agents
+writes the messages itself under `GRASP_TRACE_CONTENT`, so long and non-ASCII
+messages stay valid JSON within the length limit.
 
 | Attribute | Value |
 |---|---|
-| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, else the configured name), the requested model |
-| `gen_ai.request.max_tokens`, `.temperature`, `.top_p` | when set |
+| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, else the configured name, empty when unknown), the requested model |
+| `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.reasoning.level` | when set (`reasoning.level` from `reasoning_effort` or `reasoning.effort`) |
 | `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response |
-| `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_creation.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
+| `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
 | `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). Images and files are named, not copied |
 
 A provider error sets the span's status to ERROR, with the SDK exception's
-class name first in the message. Only the provider SDK call runs with the
-span current, so spans a caller opens while consuming a stream are not its
-children. Provider SDK instrumentation is suppressed during the call.
+class name first in the message. It also sets `error.type` and records the
+exception as a span event. Only the provider SDK call runs with the span
+current, so spans a caller opens while consuming a stream are not its children.
+Provider SDK instrumentation is suppressed during the call.
 
 Pass `span_name=` / `span_attributes=` to `run` / `run_stream`, or call
 `set_run_span_attributes(**attrs)` mid-run (see [Hooks](hooks.md#run-spans)).

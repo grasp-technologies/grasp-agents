@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from openai.types.responses.response import IncompleteDetails
+from openai.types.shared import Reasoning
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -665,11 +666,39 @@ class TestChatSpan:
             "gen_ai.usage.input_tokens": 100,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.cache_read.input_tokens": 30,
-            "gen_ai.usage.cache_creation.input_tokens": 10,
+            "gen_ai.usage.cache_write.input_tokens": 10,
             "gen_ai.usage.reasoning.output_tokens": 5,
         }
         attrs = span.attributes or {}
         assert {key: attrs.get(key) for key in expected} == expected
+
+    @pytest.mark.parametrize(
+        ("llm_settings", "call_settings"),
+        [
+            pytest.param(
+                {"reasoning_effort": "high"}, {}, id="chat_completions_in_llm_settings"
+            ),
+            pytest.param(
+                {}, {"reasoning": {"effort": "high"}}, id="responses_dict_per_call"
+            ),
+            pytest.param(
+                {"reasoning": Reasoning(effort="high")},
+                {},
+                id="responses_object_in_llm_settings",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_requested_reasoning_level(
+        self, llm_settings: dict[str, Any], call_settings: dict[str, Any]
+    ) -> None:
+        """The level is read from either API's setting, LLM-level or per call."""
+        llm = _RecordingCloudLLM(model_name="gpt-test", llm_settings=llm_settings)
+
+        await llm.generate_response(_USER_INPUT, **call_settings)
+
+        (span,) = _chat_spans()
+        assert (span.attributes or {}).get("gen_ai.request.reasoning.level") == "high"
 
     @pytest.mark.parametrize(
         ("endpoint", "provider_name"),
@@ -854,6 +883,7 @@ class TestChatSpan:
         failed, retried = _chat_spans()
         assert failed.status.status_code is trace.StatusCode.ERROR
         assert (failed.status.description or "").startswith("RateLimitError")
+        assert _exception_events(failed)
         assert retried.status.status_code is not trace.StatusCode.ERROR
 
     @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
