@@ -7,6 +7,7 @@ import sys
 import textwrap
 import threading
 import time
+from email.message import Message
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -680,10 +681,12 @@ def test_runs_carry_links_and_notes(
 
 class _Collector(http.server.BaseHTTPRequestHandler):
     received: ClassVar[list[str]] = []
+    received_headers: ClassVar[list[Message]] = []
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers.get("content-length") or 0))
         self.received.append(self.path)
+        self.received_headers.append(self.headers)
         self.send_response(200)
         self.end_headers()
 

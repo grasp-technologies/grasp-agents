@@ -1314,13 +1314,15 @@ wheels = [
 
 [[package]]
 name = "grasp-agents"
-version = "1.7.0"
+version = "1.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
     { name = "litellm" },
     { name = "openai" },
     { name = "opentelemetry-sdk" },
+    { name = "opentelemetry-semantic-conventions" },
+    { name = "opentelemetry-util-genai" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -1343,11 +1345,6 @@ all = [
     { name = "jupyter-client" },
     { name = "mcp" },
     { name = "nbformat" },
-    { name = "openinference-instrumentation-anthropic" },
-    { name = "openinference-instrumentation-google-genai" },
-    { name = "openinference-instrumentation-litellm" },
-    { name = "openinference-instrumentation-openai" },
-    { name = "openinference-instrumentation-openllmetry" },
     { name = "rich-pixels" },
     { name = "textual" },
     { name = "textual-image" },
@@ -1389,11 +1386,6 @@ notebook-edit = [
 phoenix = [
     { name = "arize-phoenix-client" },
     { name = "arize-phoenix-otel" },
-    { name = "openinference-instrumentation-anthropic" },
-    { name = "openinference-instrumentation-google-genai" },
-    { name = "openinference-instrumentation-litellm" },
-    { name = "openinference-instrumentation-openai" },
-    { name = "openinference-instrumentation-openllmetry" },
 ]
 tui = [
     { name = "catppuccin" },
@@ -1452,12 +1444,9 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.8,<2" },
     { name = "nbformat", marker = "extra == 'notebook-edit'", specifier = ">=5.10.4,<6" },
     { name = "openai", specifier = ">=2.47,<3" },
-    { name = "openinference-instrumentation-anthropic", marker = "extra == 'phoenix'", specifier = ">=1,<2" },
-    { name = "openinference-instrumentation-google-genai", marker = "extra == 'phoenix'", specifier = ">=1.1,<2" },
-    { name = "openinference-instrumentation-litellm", marker = "extra == 'phoenix'", specifier = ">=0.1.25,<1" },
-    { name = "openinference-instrumentation-openai", marker = "extra == 'phoenix'", specifier = ">=0.1.32,<1" },
-    { name = "openinference-instrumentation-openllmetry", marker = "extra == 'phoenix'", specifier = ">=0.1.2,<1" },
     { name = "opentelemetry-sdk", specifier = ">=1.37.0,<2" },
+    { name = "opentelemetry-semantic-conventions", specifier = ">=0.65b0,<1" },
+    { name = "opentelemetry-util-genai", specifier = ">=1.3b0,<1.4" },
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "python-dotenv", specifier = ">=1.0,<2" },
     { name = "pyyaml", specifier = ">=6.0.2,<7" },
@@ -2907,92 +2896,6 @@ wheels = [
 ]
 
 [[package]]
-name = "openinference-instrumentation-anthropic"
-version = "1.1.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "openinference-instrumentation" },
-    { name = "openinference-semantic-conventions" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-instrumentation" },
-    { name = "opentelemetry-semantic-conventions" },
-    { name = "typing-extensions" },
-    { name = "wrapt" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/bf/87/f25aa32d06593a46167f3c124e05b8dfe803ea273c0527a4115a7eb662f1/openinference_instrumentation_anthropic-1.1.2.tar.gz", hash = "sha256:46dbcf32732d9198bce0db419ecf79451d4b62dc141e605273ff0d81502c06a5", size = 16750, upload-time = "2026-08-07T14:29:17.729Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/67/9c/b582b1566f763df278d293c79e6d7a2c40555be94173b57861b449807034/openinference_instrumentation_anthropic-1.1.2-py3-none-any.whl", hash = "sha256:1fa115e318ef1f70dc7305e04e408d00fbe2944b43572d9f5f2df5d7955399ed", size = 20045, upload-time = "2026-08-07T14:29:15.823Z" },
-]
-
-[[package]]
-name = "openinference-instrumentation-google-genai"
-version = "1.4.4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "openinference-instrumentation" },
-    { name = "openinference-semantic-conventions" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-instrumentation" },
-    { name = "opentelemetry-semantic-conventions" },
-    { name = "wrapt" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/de/65b7743fd9dd8d7b8fe93a1e51b01330dc373ee1bd89c076f4753c9e9afe/openinference_instrumentation_google_genai-1.4.4.tar.gz", hash = "sha256:444953cda660fa4cc5262d8e3b8a8203539510f735b31949a8098be5771ccd34", size = 155014, upload-time = "2026-08-28T04:50:55.626Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/e3/6bbe0e43132dbc79e17d9c593d65ac9f921c153ceaba13f75806178c85ad/openinference_instrumentation_google_genai-1.4.4-py3-none-any.whl", hash = "sha256:1ff97bbfab0a8a298996ee4b12c7ce0d7cc5350fd533f3a484658b3ff624ecee", size = 38156, upload-time = "2026-08-28T04:50:54.384Z" },
-]
-
-[[package]]
-name = "openinference-instrumentation-litellm"
-version = "0.1.40"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "openinference-instrumentation" },
-    { name = "openinference-semantic-conventions" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-instrumentation" },
-    { name = "opentelemetry-sdk" },
-    { name = "setuptools" },
-    { name = "wrapt" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/87/0e/67d19948c5ead0fa79f9ddd45915f8ee5c68dedf462df740c843941346c7/openinference_instrumentation_litellm-0.1.40.tar.gz", hash = "sha256:024f93cc5c69f12431c8b94b9535000a55eb0c3593158c03ff5add9b3a876ae4", size = 111016, upload-time = "2026-08-28T04:50:53.205Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2e/05/db0dbdd35922d045e5222835e94ea2aeb4a35cbf6ab42b14b9f505dd107b/openinference_instrumentation_litellm-0.1.40-py3-none-any.whl", hash = "sha256:60301b692da6b3753b34876a11c8309e343edc8e8dace0bbbf3cb612a34aa011", size = 24559, upload-time = "2026-08-28T04:50:51.918Z" },
-]
-
-[[package]]
-name = "openinference-instrumentation-openai"
-version = "0.1.57"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "openinference-instrumentation" },
-    { name = "openinference-semantic-conventions" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-instrumentation" },
-    { name = "opentelemetry-semantic-conventions" },
-    { name = "typing-extensions" },
-    { name = "wrapt" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/03/ac/26eca6b9b3f64cc16c43820b669fcb56b0935be416ce4a9bdbf8d66c261e/openinference_instrumentation_openai-0.1.57.tar.gz", hash = "sha256:60143b4567fd045cf040585da0c738458e5c98025bf3977a787cdd69103d5796", size = 23739, upload-time = "2026-08-28T04:50:52.026Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/8f/48/91cff0a5feb4a731557835bea55d6381f9be024c46262bbf0e6d892f2ced/openinference_instrumentation_openai-0.1.57-py3-none-any.whl", hash = "sha256:c4c3c4d48c61f1a48d49367e5c4c95db60726d5e6956bcb1bdc604167cf45068", size = 31339, upload-time = "2026-08-28T04:50:50.307Z" },
-]
-
-[[package]]
-name = "openinference-instrumentation-openllmetry"
-version = "0.1.17"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "openinference-instrumentation" },
-    { name = "openinference-semantic-conventions" },
-    { name = "opentelemetry-sdk" },
-    { name = "opentelemetry-semantic-conventions-ai" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/75/19/7f8e22c0ca7d269bebf35d4180de297f814ee20c5f4f6a1d1475353c2ce9/openinference_instrumentation_openllmetry-0.1.17.tar.gz", hash = "sha256:03a6187164714213dfc0890f9825c40d0770382eb57ecd59319d24b48325dd21", size = 17608, upload-time = "2026-08-28T04:50:51.284Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3d/f0/3522c214523146cab6cf399aaa98dcd2bdf4104f5b3ebcc87a8d8fa99c6c/openinference_instrumentation_openllmetry-0.1.17-py3-none-any.whl", hash = "sha256:8a5fd6a38099c58232c63317cb6d0633b5c85d5717388eb2f16f2dd8f6bb9cc4", size = 13812, upload-time = "2026-08-28T04:50:49.965Z" },
-]
-
-[[package]]
 name = "openinference-semantic-conventions"
 version = "0.1.33"
 source = { registry = "https://pypi.org/simple" }
@@ -3129,16 +3032,18 @@ wheels = [
 ]
 
 [[package]]
-name = "opentelemetry-semantic-conventions-ai"
-version = "0.4.16"
+name = "opentelemetry-util-genai"
+version = "1.3b0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "opentelemetry-sdk" },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-instrumentation" },
     { name = "opentelemetry-semantic-conventions" },
+    { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/37/44/fda3c60e77548224ffd86b62aab5a58534e1d32f74d2ccd50ef58aade8d3/opentelemetry_semantic_conventions_ai-0.4.16.tar.gz", hash = "sha256:572eb878d8b81e50f1e53d2a5c1b441e7d34918ee01c846ff62485204d660c22", size = 19071, upload-time = "2026-03-19T15:29:35.357Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cc/ca/e0c67efb27e98f05228884f9ec3b7a807c1633a601d119df9a74c3ae9d47/opentelemetry_util_genai-1.3b0.tar.gz", hash = "sha256:29e7e9cf9b9f4742c178e837237f72356b8903a004b0edcc23e779232da7719f", size = 132472, upload-time = "2026-10-23T03:13:14.73Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/db/98/e8bf804f2351603b508abaa624096ba279f1d62c3104e7020b45ae938d54/opentelemetry_semantic_conventions_ai-0.4.16-py3-none-any.whl", hash = "sha256:d5ddd0df387b969da82e3e0a8b7415e91d2fc7ce13de7efc2690a7939932b2e0", size = 6495, upload-time = "2026-03-19T15:29:33.974Z" },
+    { url = "https://files.pythonhosted.org/packages/be/63/08996e24d3ac08598ff749b52d177fd71384343cc65eaa8320eb11bb6535/opentelemetry_util_genai-1.3b0-py3-none-any.whl", hash = "sha256:73ed59f1eeca33d6c41e6aff57b5d2c1133807bfc8832978ba3edeec7eab8cda", size = 74411, upload-time = "2026-10-23T03:13:13.145Z" },
 ]
 
 [[package]]
@@ -3173,7 +3078,7 @@ name = "pexpect"
 version = "4.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "ptyprocess" },
+    { name = "ptyprocess", marker = "sys_platform != 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/42/92/cc564bf6381ff43ce1f4d06852fc19a2f11d180f23dc32d9588bee2f149d/pexpect-4.9.0.tar.gz", hash = "sha256:ee7d41123f3c9911050ea2c2dac107568dc43b2d3b0c7557a33212c398ead30f", size = 166450, upload-time = "2023-11-25T09:07:26.339Z" }
 wheels = [
@@ -4378,8 +4283,8 @@ name = "secretstorage"
 version = "3.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cryptography" },
-    { name = "jeepney" },
+    { name = "cryptography", marker = "sys_platform != 'win32'" },
+    { name = "jeepney", marker = "sys_platform != 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49a85eaff47340affa3bfa391ee9912a952a1faa68c7b/secretstorage-3.5.0.tar.gz", hash = "sha256:f04b8e4689cbce351744d5537bf6b1329c6fc68f91fa666f60a380edddcd11be", size = 19884, upload-time = "2025-11-23T19:02:53.191Z" }
 wheels = [
@@ -4393,15 +4298,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c5/f0/184b4b5f8d00f2a92cf96eec8967a3d550b52cf94362dad1100df9e48d57/send2trash-2.1.0.tar.gz", hash = "sha256:1c72b39f09457db3c05ce1d19158c2cbef4c32b8bedd02c155e49282b7ea7459", size = 17255, upload-time = "2026-01-14T06:27:36.056Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1c/78/504fdd027da3b84ff1aecd9f6957e65f35134534ccc6da8628eb71e76d3f/send2trash-2.1.0-py3-none-any.whl", hash = "sha256:0da2f112e6d6bb22de6aa6daa7e144831a4febf2a87261451c4ad849fe9a873c", size = 17610, upload-time = "2026-01-14T06:27:35.218Z" },
-]
-
-[[package]]
-name = "setuptools"
-version = "84.0.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/6d/44/f5da03a8ef95d369145c5bb53050e7877c9f3d312e128605fd9504829143/setuptools-84.0.0.tar.gz", hash = "sha256:f4695c21257f0d9b537ec2692c941d02ee143b7cc1276941349a546573b2ef73", size = 1168449, upload-time = "2026-08-08T18:27:58.365Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/9c/c510029fc6ef33a6275cd2c5d3cecd6613dfd6aa401d57c54f1c18852ccf/setuptools-84.0.0-py3-none-any.whl", hash = "sha256:51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670", size = 818216, upload-time = "2026-08-08T18:27:56.719Z" },
 ]
 
 [[package]]

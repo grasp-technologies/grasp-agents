@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import http.server
+import json
 import os
+import threading
 from collections.abc import AsyncIterator, Iterator
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import patch
 
 import pytest
+from openai.types.responses.response import IncompleteDetails
+from openai.types.shared import Reasoning
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -16,6 +22,7 @@ from opentelemetry.sdk.trace.export import (
     SpanExporter,
     SpanExportResult,
 )
+from pydantic import BaseModel
 
 from grasp_agents.agent.llm_agent import LLMAgent
 from grasp_agents.processors.processor import Processor
@@ -29,26 +36,49 @@ from grasp_agents.telemetry import (
 )
 from grasp_agents.telemetry.decorators import (
     _SUPPRESS_INSTRUMENTATION_KEY,
-    ATTR_ENTITY_INPUT,
     ATTR_ENTITY_NAME,
-    ATTR_ENTITY_OUTPUT,
     ATTR_FAILED_ATTEMPTS,
-    ATTR_OI_SPAN_KIND,
     ATTR_SPAN_KIND,
-    ATTR_WORKFLOW_NAME,
     _resolve_run_span_context,
     _resolve_span_kind,
-    _should_send_prompts,
     _to_plain,
     _truncate_if_needed,
 )
 from grasp_agents.tools.agent_tool import AgentTool
+from grasp_agents.types.content import ReasoningSummary
 from grasp_agents.types.errors import ProcRunError
 from grasp_agents.types.events import Event, ProcPayloadOutEvent
-from tests._helpers import MockLLM, _text_response, _tool_call_response
+from grasp_agents.types.items import (
+    FunctionToolCallItem,
+    FunctionToolOutputItem,
+    InputMessageItem,
+    ReasoningItem,
+)
+from grasp_agents.types.llm_events import OutputItemDone, ResponseCompleted
+from grasp_agents.types.response import (
+    InputTokensDetails,
+    OutputTokensDetails,
+    ResponseUsage,
+)
+from tests._helpers import (
+    AddInput,
+    AddTool,
+    MockLLM,
+    _make_agent_ctx,
+    _text_response,
+    _tool_call_response,
+)
+from tests.agent.test_context_window import _answer
+from tests.evals.test_cli import _Collector
+from tests.llm.test_resilience import _NO_DELAY, LazyStreamCloudLLM
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from grasp_agents.llm.llm import LLM
+    from grasp_agents.types.items import InputItem
+    from grasp_agents.types.llm_events import LlmEvent
+    from grasp_agents.types.response import Response
 
 # ---------------------------------------------------------------------------
 # Minimal in-memory span exporter (MemoryExporter removed in OTel 1.39)
@@ -164,7 +194,7 @@ class TestSyncGenerator:
         assert len(spans) == 1
         # Output should be the last yielded item
         assert spans[0].attributes is not None
-        output = spans[0].attributes.get(ATTR_ENTITY_OUTPUT)
+        output = spans[0].attributes.get("gen_ai.output.messages")
         assert output is not None
         assert "b" in str(output)
 
@@ -272,9 +302,9 @@ class TestSpanKindResolution:
 
         await MyAgent().run()
 
-        spans = _exporter.get_finished_spans()
-        assert spans[0].attributes[ATTR_SPAN_KIND] == "agent"
-        assert spans[0].attributes[ATTR_WORKFLOW_NAME] == "run"
+        attrs = _exporter.get_finished_spans()[0].attributes or {}
+        assert attrs["gen_ai.operation.name"] == "invoke_agent"
+        assert attrs["gen_ai.agent.name"] == "planner"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_falls_back_to_decorator_default(self) -> None:
@@ -290,8 +320,9 @@ class TestSpanKindResolution:
 
         await Plain().do_work()
 
-        spans = _exporter.get_finished_spans()
-        assert spans[0].attributes[ATTR_SPAN_KIND] == "workflow"
+        attrs = _exporter.get_finished_spans()[0].attributes or {}
+        assert attrs["gen_ai.operation.name"] == "invoke_workflow"
+        assert attrs["gen_ai.agent.name"] == "proc"
 
     def test_resolve_span_kind_helper(self) -> None:
         class WithKind:
@@ -431,71 +462,6 @@ class TestDisabledInstrumentationSuppression:
 
 class TestSpanAttributes:
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_workflow_sets_workflow_name(self) -> None:
-        @traced(name="my_wf", span_kind=SpanKind.WORKFLOW)
-        async def wf() -> str:
-            return "ok"
-
-        await wf()
-
-        spans = _exporter.get_finished_spans()
-        assert spans[0].attributes[ATTR_WORKFLOW_NAME] == "my_wf"
-
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_task_does_not_set_workflow_name(self) -> None:
-        @traced(name="my_task")
-        async def t() -> str:
-            return "ok"
-
-        await t()
-
-        spans = _exporter.get_finished_spans()
-        assert ATTR_WORKFLOW_NAME not in (spans[0].attributes or {})
-
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_agent_sets_workflow_name(self) -> None:
-        @traced(name="my_agent", span_kind=SpanKind.AGENT)
-        async def a() -> str:
-            return "ok"
-
-        await a()
-
-        spans = _exporter.get_finished_spans()
-        assert spans[0].attributes[ATTR_WORKFLOW_NAME] == "my_agent"
-
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_openinference_span_kind_set(self) -> None:
-        """Each grasp span kind maps to an OpenInference span kind."""
-
-        @traced(name="wf", span_kind=SpanKind.WORKFLOW)
-        async def wf() -> str:
-            return "ok"
-
-        @traced(name="ag", span_kind=SpanKind.AGENT)
-        async def ag() -> str:
-            return "ok"
-
-        @traced(name="tl", span_kind=SpanKind.TOOL)
-        async def tl() -> str:
-            return "ok"
-
-        @traced(name="tk", span_kind=SpanKind.TASK)
-        async def tk() -> str:
-            return "ok"
-
-        await wf()
-        await ag()
-        await tl()
-        await tk()
-
-        spans = _exporter.get_finished_spans()
-        by_name = {s.attributes[ATTR_ENTITY_NAME]: s for s in spans}  # type: ignore[index]
-        assert by_name["wf"].attributes[ATTR_OI_SPAN_KIND] == "CHAIN"
-        assert by_name["ag"].attributes[ATTR_OI_SPAN_KIND] == "AGENT"
-        assert by_name["tl"].attributes[ATTR_OI_SPAN_KIND] == "TOOL"
-        assert by_name["tk"].attributes[ATTR_OI_SPAN_KIND] == "CHAIN"
-
-    @pytest.mark.asyncio(loop_scope="function")
     async def test_input_output_recorded(self) -> None:
         @traced(name="echo")
         async def echo(x: int) -> int:
@@ -503,12 +469,586 @@ class TestSpanAttributes:
 
         await echo(5)
 
+        attrs = _exporter.get_finished_spans()[0].attributes or {}
+        input_messages = json.loads(str(attrs["gen_ai.input.messages"]))
+        output_messages = json.loads(str(attrs["gen_ai.output.messages"]))
+        input_text = input_messages[0]["parts"][0]["content"]
+        output_text = output_messages[0]["parts"][0]["content"]
+        assert input_messages == [
+            {"role": "user", "parts": [{"type": "text", "content": input_text}]}
+        ]
+        assert output_messages == [
+            {"role": "assistant", "parts": [{"type": "text", "content": output_text}]}
+        ]
+        assert json.loads(input_text) == {"args": [5], "kwargs": {}}
+        assert json.loads(output_text) == 10
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_non_ascii_text_recorded_as_written(self) -> None:
+        @traced(name="echo")
+        async def echo(text: str) -> str:
+            return text
+
+        await echo("课程")
+
         spans = _exporter.get_finished_spans()
         attrs = spans[0].attributes or {}
-        assert ATTR_ENTITY_INPUT in attrs
-        assert ATTR_ENTITY_OUTPUT in attrs
-        assert "5" in str(attrs[ATTR_ENTITY_INPUT])
-        assert "10" in str(attrs[ATTR_ENTITY_OUTPUT])
+        assert "课程" in str(attrs["gen_ai.input.messages"])
+        assert "课程" in str(attrs["gen_ai.output.messages"])
+
+
+# ========================================================================= #
+#  Tool spans                                                                #
+# ========================================================================= #
+
+
+class TestToolSpan:
+    @pytest.mark.parametrize("entry_point", ["run", "call", "run_stream_keyword"])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_the_call(self, entry_point: str) -> None:
+        """The span names the tool and call and records only its input and output."""
+        tool = AddTool()
+        agent_ctx = _make_agent_ctx().for_tool_call("call_7")
+        if entry_point == "run":
+            await tool.run(AddInput(a=1, b=2), exec_id="exec_1", agent_ctx=agent_ctx)
+        elif entry_point == "call":
+            await tool(a=1, b=2, exec_id="exec_1", agent_ctx=agent_ctx)
+        else:
+            async for _ in tool.run_stream(
+                inp=AddInput(a=1, b=2), exec_id="exec_1", agent_ctx=agent_ctx
+            ):
+                pass
+
+        (span,) = _exporter.get_finished_spans()
+        attrs = span.attributes or {}
+        assert attrs["gen_ai.operation.name"] == "execute_tool"
+        assert attrs["gen_ai.tool.name"] == "add"
+        assert attrs["gen_ai.tool.type"] == "function"
+        assert attrs["gen_ai.tool.call.id"] == "call_7"
+        assert json.loads(str(attrs["gen_ai.tool.call.arguments"])) == {"a": 1, "b": 2}
+        if entry_point != "run_stream_keyword":
+            assert json.loads(str(attrs["gen_ai.tool.call.result"])) == 3
+
+
+# ========================================================================= #
+#  Model-call (chat) spans                                                   #
+# ========================================================================= #
+
+
+@dataclass(frozen=True)
+class _RecordingCloudLLM(LazyStreamCloudLLM):
+    """
+    An OpenAI-named CloudLLM serving ``served`` on both paths after
+    ``fail_attempts`` raw SDK errors. Each fake SDK call records the current
+    span id and whether instrumentation is suppressed.
+    """
+
+    _native_provider_name: ClassVar[str] = "openai"
+    _cloud_platforms: ClassVar[frozenset[str]] = frozenset({"bedrock_mantle"})
+
+    fail_attempts: int = 0
+    served: Response = field(default_factory=lambda: _text_response("ok"))
+    sdk_call_observations: list[tuple[int, bool]] = field(default_factory=list)
+
+    def _observe_sdk_call(self) -> None:
+        span_id = trace.get_current_span().get_span_context().span_id
+        self.sdk_call_observations.append((span_id, _suppression_active()))
+
+    async def _get_api_response(
+        self,
+        api_input: list[Any],
+        *,
+        api_tools: list[Any] | None = None,
+        api_tool_choice: Any | None = None,
+        api_output_schema: type | None = None,
+        **api_llm_settings: Any,
+    ) -> Any:
+        self._observe_sdk_call()
+        attempt = self.attempts
+        object.__setattr__(self, "_attempts", attempt + 1)
+        if attempt < self.fail_attempts:
+            raise self.raw_error
+        return self.served
+
+    def _convert_api_response(self, raw: Any) -> Response:
+        return raw
+
+    async def _get_api_stream(
+        self,
+        api_input: list[Any],
+        *,
+        api_tools: list[Any] | None = None,
+        api_tool_choice: Any | None = None,
+        api_output_schema: type | None = None,
+        **api_llm_settings: Any,
+    ) -> AsyncIterator[Any]:
+        self._observe_sdk_call()
+        return await super()._get_api_stream(api_input)
+
+    async def _convert_api_stream(
+        self, api_stream: AsyncIterator[Any]
+    ) -> AsyncIterator[LlmEvent]:
+        async for _ in api_stream:
+            self._observe_sdk_call()
+            for index, item in enumerate(self.served.output):
+                yield OutputItemDone(
+                    item=item, output_index=index, sequence_number=index + 1
+                )
+            yield ResponseCompleted(
+                response=self.served,
+                sequence_number=len(self.served.output) + 1,
+            )
+
+
+_USER_INPUT: list[InputItem] = [InputMessageItem.from_text("What is 2+2?")]
+
+
+async def _generate(
+    llm: LLM, input_items: Sequence[InputItem], *, stream: bool, **settings: Any
+) -> None:
+    if stream:
+        async for _ in llm.generate_response_stream(input_items, **settings):
+            pass
+    else:
+        await llm.generate_response(input_items, **settings)
+
+
+def _chat_spans() -> list[ReadableSpan]:
+    return [
+        s
+        for s in _exporter.get_finished_spans()
+        if (s.attributes or {}).get("gen_ai.operation.name") == "chat"
+    ]
+
+
+class TestChatSpan:
+    @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_request_response_and_usage(self, stream: bool) -> None:
+        """Settings come from the LLM and the call; the rest from the response."""
+        served = _text_response("4").model_copy(
+            update={
+                "model": "gpt-test-2025-01-01",
+                "id": "resp_1",
+                "status": "completed",
+                "usage": ResponseUsage(
+                    input_tokens=100,
+                    output_tokens=20,
+                    total_tokens=120,
+                    input_tokens_details=InputTokensDetails(
+                        cached_tokens=30, cache_write_tokens=10
+                    ),
+                    output_tokens_details=OutputTokensDetails(reasoning_tokens=5),
+                ),
+            }
+        )
+        llm = _RecordingCloudLLM(
+            model_name="gpt-test", llm_settings={"temperature": 0.2}, served=served
+        )
+
+        await _generate(
+            llm,
+            _USER_INPUT,
+            stream=stream,
+            top_p=0.9,
+            max_output_tokens=256,
+            seed=7,
+            top_k=40,
+            frequency_penalty=0.1,
+            presence_penalty=0.2,
+            stop_sequences=["END"],
+        )
+
+        (span,) = _chat_spans()
+        assert span.name == "chat gpt-test"
+        assert span.kind is trace.SpanKind.CLIENT
+        assert span.instrumentation_scope is not None
+        assert span.instrumentation_scope.name == "grasp_agents"
+        expected = {
+            "gen_ai.request.model": "gpt-test",
+            "gen_ai.provider.name": "openai",
+            "gen_ai.request.temperature": 0.2,
+            "gen_ai.request.top_p": 0.9,
+            "gen_ai.request.max_tokens": 256,
+            "gen_ai.request.seed": 7,
+            "gen_ai.request.top_k": 40,
+            "gen_ai.request.frequency_penalty": 0.1,
+            "gen_ai.request.presence_penalty": 0.2,
+            "gen_ai.request.stop_sequences": ("END",),
+            "gen_ai.request.stream": True if stream else None,
+            "gen_ai.tool.definitions": None,
+            "gen_ai.output.type": None,
+            "gen_ai.response.model": "gpt-test-2025-01-01",
+            "gen_ai.response.id": "resp_1",
+            "gen_ai.response.finish_reasons": ("stop",),
+            "gen_ai.usage.input_tokens": 100,
+            "gen_ai.usage.output_tokens": 20,
+            "gen_ai.usage.cache_read.input_tokens": 30,
+            "gen_ai.usage.cache_write.input_tokens": 10,
+            "gen_ai.usage.reasoning.output_tokens": 5,
+        }
+        attrs = span.attributes or {}
+        assert {key: attrs.get(key) for key in expected} == expected
+        if stream:
+            assert float(attrs["gen_ai.response.time_to_first_chunk"]) >= 0
+        else:
+            assert "gen_ai.response.time_to_first_chunk" not in attrs
+
+    @pytest.mark.parametrize(
+        ("stop", "stop_sequences"),
+        [
+            pytest.param("END", ("END",), id="one_string"),
+            pytest.param(["END", "DONE"], ("END", "DONE"), id="list"),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_openai_stop_as_stop_sequences(
+        self, stop: str | list[str], stop_sequences: tuple[str, ...]
+    ) -> None:
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            _USER_INPUT, stop=stop
+        )
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert attrs["gen_ai.request.stop_sequences"] == stop_sequences
+
+    @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_tool_definitions_and_output_type(self, stream: bool) -> None:
+        llm = _RecordingCloudLLM(
+            model_name="gpt-test",
+            apply_output_schema_via_provider=True,
+            served=_text_response('{"a": 2, "b": 2}'),
+        )
+
+        await _generate(
+            llm,
+            _USER_INPUT,
+            stream=stream,
+            tools={"add": AddTool()},
+            output_schema=AddInput,
+        )
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert json.loads(str(attrs["gen_ai.tool.definitions"])) == [
+            {
+                "type": "function",
+                "name": "add",
+                "description": "Add two integers and return their sum.",
+                "parameters": AddInput.model_json_schema(),
+            }
+        ]
+        assert attrs["gen_ai.output.type"] == "json"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_all_request_settings_as_one_json(self) -> None:
+        llm = _RecordingCloudLLM(
+            model_name="gpt-test",
+            llm_settings={
+                "temperature": 0.2,
+                "top_p": 0.5,
+                "reasoning": Reasoning(effort="high"),
+                "extra_headers": {"Authorization": "Bearer secret"},
+            },
+            apply_output_schema_via_provider=True,
+            served=_text_response('{"a": 2, "b": 2}'),
+        )
+
+        await llm.generate_response(
+            _USER_INPUT, top_p=0.9, tool_choice="required", output_schema=AddInput
+        )
+
+        (span,) = _chat_spans()
+        settings = json.loads(str((span.attributes or {})["grasp.llm.settings"]))
+        assert settings.pop("reasoning")["effort"] == "high"
+        assert settings == {
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "tool_choice": "required",
+            "output_schema": AddInput.model_json_schema(),
+        }
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_settings_keep_every_key_of_the_output_schema(self) -> None:
+        class SurveyAnswers(BaseModel):
+            responses: list[str]
+
+        await _RecordingCloudLLM(
+            model_name="gpt-test",
+            apply_output_schema_via_provider=True,
+            served=_text_response('{"responses": ["yes"]}'),
+        ).generate_response(_USER_INPUT, output_schema=SurveyAnswers)
+
+        (span,) = _chat_spans()
+        settings = json.loads(str((span.attributes or {})["grasp.llm.settings"]))
+        assert settings["output_schema"] == SurveyAnswers.model_json_schema()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_output_schema_not_sent_to_the_provider_is_not_recorded(
+        self,
+    ) -> None:
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            _USER_INPUT, output_schema=str
+        )
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert "gen_ai.output.type" not in attrs
+        assert "output_schema" not in json.loads(str(attrs["grasp.llm.settings"]))
+
+    @pytest.mark.parametrize(
+        ("llm_settings", "call_settings"),
+        [
+            pytest.param(
+                {"reasoning_effort": "high"}, {}, id="chat_completions_in_llm_settings"
+            ),
+            pytest.param(
+                {}, {"reasoning": {"effort": "high"}}, id="responses_dict_per_call"
+            ),
+            pytest.param(
+                {"reasoning": Reasoning(effort="high")},
+                {},
+                id="responses_object_in_llm_settings",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_requested_reasoning_level(
+        self, llm_settings: dict[str, Any], call_settings: dict[str, Any]
+    ) -> None:
+        """The level is read from either API's setting, LLM-level or per call."""
+        llm = _RecordingCloudLLM(model_name="gpt-test", llm_settings=llm_settings)
+
+        await llm.generate_response(_USER_INPUT, **call_settings)
+
+        (span,) = _chat_spans()
+        assert (span.attributes or {}).get("gen_ai.request.reasoning.level") == "high"
+
+    @pytest.mark.parametrize(
+        ("endpoint", "provider_name"),
+        [
+            pytest.param(
+                {"platform": "bedrock_mantle"}, "aws.bedrock", id="mapped_platform"
+            ),
+            pytest.param(
+                {
+                    "api_provider": {
+                        "name": "together",
+                        "base_url": "https://api.together.test",
+                        "api_key": None,
+                    }
+                },
+                "together",
+                id="unmapped_name",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_provider_name_uses_the_standard_value(
+        self, endpoint: dict[str, Any], provider_name: str
+    ) -> None:
+        await _RecordingCloudLLM(model_name="gpt-test", **endpoint).generate_response(
+            _USER_INPUT
+        )
+
+        (span,) = _chat_spans()
+        assert (span.attributes or {})["gen_ai.provider.name"] == provider_name
+
+    @pytest.mark.parametrize(
+        ("served", "finish_reasons"),
+        [
+            pytest.param(
+                _tool_call_response("add", '{"a": 1, "b": 2}', "call_1"),
+                ("tool_call",),
+                id="tool_call",
+            ),
+            pytest.param(
+                _text_response("cut").model_copy(
+                    update={
+                        "status": "incomplete",
+                        "incomplete_details": IncompleteDetails(
+                            reason="max_output_tokens"
+                        ),
+                    }
+                ),
+                ("length",),
+                id="length",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_finish_reason_follows_the_response(
+        self, served: Response, finish_reasons: tuple[str, ...]
+    ) -> None:
+        await _RecordingCloudLLM(
+            model_name="gpt-test", served=served
+        ).generate_response(_USER_INPUT)
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert attrs["gen_ai.response.finish_reasons"] == finish_reasons
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_messages_in_genai_format(self) -> None:
+        """
+        System text goes apart, each input item is one message, and one output
+        message holds every output part in order.
+        """
+        served = _text_response("unused").model_copy(
+            update={
+                "status": "completed",
+                "output": [
+                    ReasoningItem(summary=[ReasoningSummary(text="Add 4 and 0.")]),
+                    _answer("Checking once more."),
+                    FunctionToolCallItem(
+                        call_id="call_2", name="add", arguments='{"a": 4, "b": 0}'
+                    ),
+                ],
+            }
+        )
+        input_items: list[InputItem] = [
+            InputMessageItem.from_text("Be brief.", role="system"),
+            InputMessageItem.from_text("What is 2+2?"),
+            ReasoningItem(summary=[ReasoningSummary(text="Use the add tool.")]),
+            _answer("Let me add."),
+            FunctionToolCallItem(
+                call_id="call_1", name="add", arguments='{"a": 2, "b": 2}'
+            ),
+            FunctionToolOutputItem(call_id="call_1", output="4"),
+        ]
+
+        await _RecordingCloudLLM(
+            model_name="gpt-test", served=served
+        ).generate_response(input_items)
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert json.loads(str(attrs["gen_ai.system_instructions"])) == [
+            {"type": "text", "content": "Be brief."}
+        ]
+        assert json.loads(str(attrs["gen_ai.input.messages"])) == [
+            {"role": "user", "parts": [{"type": "text", "content": "What is 2+2?"}]},
+            {
+                "role": "assistant",
+                "parts": [{"type": "reasoning", "content": "Use the add tool."}],
+            },
+            {
+                "role": "assistant",
+                "parts": [{"type": "text", "content": "Let me add."}],
+            },
+            {
+                "role": "assistant",
+                "parts": [
+                    {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "name": "add",
+                        "arguments": '{"a": 2, "b": 2}',
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "parts": [
+                    {"type": "tool_call_response", "id": "call_1", "response": "4"}
+                ],
+            },
+        ]
+        assert json.loads(str(attrs["gen_ai.output.messages"])) == [
+            {
+                "role": "assistant",
+                "parts": [
+                    {"type": "reasoning", "content": "Add 4 and 0."},
+                    {"type": "text", "content": "Checking once more."},
+                    {
+                        "type": "tool_call",
+                        "id": "call_2",
+                        "name": "add",
+                        "arguments": '{"a": 4, "b": 0}',
+                    },
+                ],
+                "finish_reason": "tool_call",
+            }
+        ]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_messages_fit_the_length_limit_as_valid_json(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "400")
+        long_text = "HEAD" + "x" * 3000 + "TAIL"
+
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            [
+                InputMessageItem.from_text(long_text),
+                InputMessageItem.from_text("Short follow-up."),
+            ]
+        )
+
+        (span,) = _chat_spans()
+        recorded = str((span.attributes or {})["gen_ai.input.messages"])
+        assert len(recorded) <= 400
+        contents = [m["parts"][0]["content"] for m in json.loads(recorded)]
+        assert len(contents) == 2
+        assert contents[0].startswith("HEAD")
+        assert contents[0].endswith("TAIL")
+        assert contents[1] == "Short follow-up."
+
+    @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_each_attempt_gets_its_own_span(self, stream: bool) -> None:
+        """A failed attempt's span is red with the raw SDK error, not the mapped one."""
+        llm = _RecordingCloudLLM(
+            model_name="gpt-test", fail_attempts=1, retry_policy=_NO_DELAY
+        )
+
+        await _generate(llm, _USER_INPUT, stream=stream)
+
+        failed, retried = _chat_spans()
+        assert failed.status.status_code is trace.StatusCode.ERROR
+        assert (failed.status.description or "").startswith("RateLimitError")
+        assert _exception_events(failed)
+        assert retried.status.status_code is not trace.StatusCode.ERROR
+
+    @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_sdk_call_runs_under_the_chat_span_suppressed(
+        self, stream: bool
+    ) -> None:
+        llm = _RecordingCloudLLM(model_name="gpt-test")
+
+        await _generate(llm, _USER_INPUT, stream=stream)
+
+        (span,) = _chat_spans()
+        assert llm.sdk_call_observations
+        assert set(llm.sdk_call_observations) == {(span.context.span_id, True)}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_stream_consumer_runs_outside_the_chat_span(self) -> None:
+        """Work traced between events is exported and not under the chat span."""
+
+        @traced(name="handle_event")
+        def handle_event() -> None:
+            pass
+
+        events = 0
+        async for _ in _RecordingCloudLLM(
+            model_name="gpt-test"
+        ).generate_response_stream(_USER_INPUT):
+            handle_event()
+            events += 1
+
+        (chat_span,) = _chat_spans()
+        handler_spans = [
+            s for s in _exporter.get_finished_spans() if s.name == "handle_event.task"
+        ]
+        assert len(handler_spans) == events
+        assert all(
+            s.parent is None or s.parent.span_id != chat_span.context.span_id
+            for s in handler_spans
+        )
 
 
 # ========================================================================= #
@@ -639,37 +1179,44 @@ class TestHelpers:
 
 
 # ========================================================================= #
-#  _should_send_prompts env var precedence                                   #
+#  GRASP_TRACE_CONTENT gate                                                  #
 # ========================================================================= #
 
 
-class TestShouldSendPrompts:
-    def test_default_true(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            assert _should_send_prompts() is True
+class TestTraceContentGate:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_content_off_records_no_content(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No span carries messages, tool definitions, arguments or results."""
+        monkeypatch.setenv("GRASP_TRACE_CONTENT", "false")
 
-    def test_grasp_env_var(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"GRASP_TRACE_CONTENT": "false"},
-            clear=True,
-        ):
-            assert _should_send_prompts() is False
+        @traced(name="echo")
+        async def echo(text: str) -> str:
+            return text
 
-    def test_traceloop_fallback(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"TRACELOOP_TRACE_CONTENT": "false"},
-            clear=True,
-        ):
-            assert _should_send_prompts() is False
+        await echo("private")
+        await AddTool().run(AddInput(a=1, b=2))
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            [InputMessageItem.from_text("Be brief.", role="system"), *_USER_INPUT],
+            tools={"add": AddTool()},
+        )
 
-    def test_grasp_takes_precedence(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"GRASP_TRACE_CONTENT": "true", "TRACELOOP_TRACE_CONTENT": "false"},
-        ):
-            assert _should_send_prompts() is True
+        (chat_span,) = _chat_spans()
+        chat_attrs = chat_span.attributes or {}
+        assert chat_attrs["gen_ai.usage.input_tokens"] == 10
+        assert "grasp.llm.settings" in chat_attrs
+        content_keys = {
+            "gen_ai.system_instructions",
+            "gen_ai.input.messages",
+            "gen_ai.output.messages",
+            "gen_ai.tool.definitions",
+            "gen_ai.tool.call.arguments",
+            "gen_ai.tool.call.result",
+        }
+        spans = _exporter.get_finished_spans()
+        assert len(spans) == 3
+        assert all(content_keys.isdisjoint(s.attributes or {}) for s in spans)
 
 
 # ========================================================================= #
@@ -708,17 +1255,41 @@ class TestTelemetrySetup:
         provider = init_tracing(project_name="test")
         try:
             with patch.object(provider, "add_span_processor") as add_mock:
-                phoenix_mod.init_phoenix(
-                    use_litellm_instr=False, use_llm_provider_instr=False
-                )
+                phoenix_mod.init_phoenix()
                 first_calls = add_mock.call_count
-                phoenix_mod.init_phoenix(
-                    use_litellm_instr=False, use_llm_provider_instr=False
-                )
-            assert first_calls == 2
+                phoenix_mod.init_phoenix()
+            assert first_calls == 1
             assert add_mock.call_count == first_calls
         finally:
             phoenix_mod._phoenix_attached.discard(provider)
+
+    def test_init_phoenix_sends_the_project_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The collector receives the project in the ``x-project-name`` header."""
+        from grasp_agents.telemetry import phoenix as phoenix_mod
+        from grasp_agents.telemetry.setup import init_tracing
+
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Collector)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        provider = init_tracing(project_name="test")
+        try:
+            with patch.object(provider, "add_span_processor") as add_mock:
+                phoenix_mod.init_phoenix(
+                    project_name="evals-project",
+                    collector_endpoint=(
+                        f"http://127.0.0.1:{server.server_address[1]}/v1/traces"
+                    ),
+                )
+            exporting_provider = TracerProvider()
+            exporting_provider.add_span_processor(add_mock.call_args.args[0])
+            exporting_provider.get_tracer("test").start_span("probe").end()
+        finally:
+            server.shutdown()
+            phoenix_mod._phoenix_attached.discard(provider)
+
+        assert _Collector.received_headers[-1]["x-project-name"] == "evals-project"
 
     def test_add_exporter_attaches_to_provider(self) -> None:
         from grasp_agents.telemetry.setup import add_exporter
@@ -769,7 +1340,7 @@ class TestSerializationFailureContained:
         # Span still finishes; the serialization failure was swallowed, so no
         # output attribute was set and the call did not error out.
         assert spans[0].attributes is not None
-        assert spans[0].attributes.get(ATTR_ENTITY_OUTPUT) is None
+        assert spans[0].attributes.get("gen_ai.output.messages") is None
         assert spans[0].status.status_code != trace.StatusCode.ERROR
 
 
@@ -854,12 +1425,12 @@ class TestCallerSpanOverrides:
 # ========================================================================= #
 
 
-def _processor_spans() -> list[ReadableSpan]:
-    """Run-root spans (one per run_stream), selected by entity name."""
+def _agent_run_spans() -> list[ReadableSpan]:
+    """Agent run spans (one per run_stream)."""
     return [
         s
         for s in _exporter.get_finished_spans()
-        if (s.attributes or {}).get(ATTR_ENTITY_NAME) == "processor"
+        if (s.attributes or {}).get("gen_ai.operation.name") == "invoke_agent"
     ]
 
 
@@ -911,7 +1482,7 @@ class TestSessionTraceGrouping:
             await agent.run(chat_inputs="turn 1")
             await agent.run(chat_inputs="turn 2")
 
-        roots = _processor_spans()
+        roots = _agent_run_spans()
         assert len(roots) == 2
         assert {s.context.trace_id for s in roots} == {
             _session_trace_id("sess-multi-turn")
@@ -931,7 +1502,7 @@ class TestSessionTraceGrouping:
             await agent.run(chat_inputs="turn 1")
             await agent.run(chat_inputs="turn 2")
 
-        roots = _processor_spans()
+        roots = _agent_run_spans()
         assert len(roots) == 2
         # Opted out → each run is its own trace root despite the session_key.
         assert roots[0].context.trace_id != roots[1].context.trace_id
@@ -945,7 +1516,7 @@ class TestSessionTraceGrouping:
         await agent.run(chat_inputs="turn 1")
         await agent.run(chat_inputs="turn 2")
 
-        roots = _processor_spans()
+        roots = _agent_run_spans()
         assert len(roots) == 2
         # Unnamed session → each run is its own trace root (prior behavior).
         assert roots[0].context.trace_id != roots[1].context.trace_id
@@ -971,7 +1542,7 @@ class TestSessionTraceGrouping:
             )
             await parent.run(chat_inputs="go")
 
-        roots = _processor_spans()
+        roots = _agent_run_spans()
         # Parent (run root) + spawned child both emit a processor span, and ALL
         # live in the one session trace: the child nested under the parent's
         # tool span instead of detaching to its own session root.
@@ -1003,14 +1574,12 @@ class TestSessionAttributes:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_stamped_on_run_and_child_spans(self) -> None:
         await _run_chat("sess-attr")
-        spans = _exporter.get_finished_spans()
-        by_entity = {(s.attributes or {}).get(ATTR_ENTITY_NAME): s for s in spans}
-        # The run root (processor) AND a child it created (generate) both carry
-        # the session id — the processor propagates it down the whole run tree.
-        assert "processor" in by_entity
-        assert "generate" in by_entity
-        assert _session_attr(by_entity["processor"]) == "sess-attr"
-        assert _session_attr(by_entity["generate"]) == "sess-attr"
+        (run_span,) = _agent_run_spans()
+        generate_span = _span_by_entity(_exporter.get_finished_spans(), "generate")
+        # The run root AND a child it created (generate) both carry the session
+        # id — the processor propagates it down the whole run tree.
+        assert _session_attr(run_span) == "sess-attr"
+        assert _session_attr(generate_span) == "sess-attr"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_emitted_even_when_grouping_off(self) -> None:
@@ -1033,10 +1602,7 @@ class TestSessionAttributes:
     ) -> None:
         monkeypatch.setenv("GRASP_SESSION_ID_ATTRIBUTES", "session.id, custom.session")
         await _run_chat("sess-cfg")
-        spans = _exporter.get_finished_spans()
-        root = next(
-            s for s in spans if _session_attr(s, ATTR_ENTITY_NAME) == "processor"
-        )
+        (root,) = _agent_run_spans()
         attrs = root.attributes or {}
         assert attrs.get("session.id") == "sess-cfg"
         assert attrs.get("custom.session") == "sess-cfg"
@@ -1190,7 +1756,7 @@ class TestRetryExceptionRecording:
         await agent.run(chat_inputs="hi")
 
         spans = _exporter.get_finished_spans()
-        proc_span = _span_by_entity(spans, "processor")
+        (proc_span,) = _agent_run_spans()
         (event,) = _exception_events(proc_span)
         assert (event.attributes or {})["exception.message"] == (
             "resource block did not resolve"

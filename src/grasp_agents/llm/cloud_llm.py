@@ -4,15 +4,23 @@ import os
 import time
 from abc import abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Any, ClassVar, NoReturn, Required, TypedDict
 
 import httpx
+from opentelemetry.util.genai.invocation import InferenceInvocation
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, with_config
 
 from grasp_agents import grasp_logging
 from grasp_agents.rate_limiting.rate_limiter import RateLimiter, limit_rate
+from grasp_agents.telemetry.decorators import (
+    calling_provider_in,
+    record_chat_chunk,
+    record_chat_response,
+    start_chat_span,
+)
 from grasp_agents.tools.base import BaseTool, ToolChoice
 from grasp_agents.types.errors import LLMResponseValidationError
 from grasp_agents.types.items import (
@@ -425,6 +433,85 @@ class CloudLLM(LLM):
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> Response:
+        with self._start_chat_span(
+            input,
+            extra_llm_settings,
+            tools=tools,
+            tool_choice=tool_choice,
+            output_schema=output_schema,
+        ) as invocation:
+            response = await self._call_provider(
+                invocation,
+                input,
+                tools=tools,
+                output_schema=output_schema,
+                tool_choice=tool_choice,
+                **extra_llm_settings,
+            )
+            record_chat_response(invocation, response)
+        return response
+
+    async def _generate_response_stream_once(
+        self,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> AsyncIterator[LlmEvent]:
+        with self._start_chat_span(
+            input,
+            extra_llm_settings,
+            tools=tools,
+            tool_choice=tool_choice,
+            output_schema=output_schema,
+        ) as invocation:
+            async for event in self._call_provider_stream(
+                invocation,
+                input,
+                tools=tools,
+                output_schema=output_schema,
+                tool_choice=tool_choice,
+                **extra_llm_settings,
+            ):
+                record_chat_chunk(invocation)
+                if isinstance(event, (ResponseCompleted, ResponseIncomplete)):
+                    record_chat_response(invocation, event.response)
+                yield event  # ruff: ignore[yield-in-context-manager-in-async-generator]
+
+    def _start_chat_span(
+        self,
+        input_items: Sequence[InputItem],
+        extra_llm_settings: Mapping[str, Any],
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None,
+        tool_choice: ToolChoice | None,
+        output_schema: Any | None,
+    ) -> AbstractContextManager[InferenceInvocation | None]:
+        settings = {**(self.llm_settings or {}), **extra_llm_settings}
+        return start_chat_span(
+            self.model_name,
+            self._resolve_provider_name(),
+            settings,
+            input_items,
+            tools=tools,
+            tool_choice=tool_choice,
+            output_schema=output_schema
+            if self.apply_output_schema_via_provider
+            else None,
+        )
+
+    async def _call_provider(
+        self,
+        invocation: InferenceInvocation | None,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> Response:
         input = self._drop_foreign_reasoning(  # ruff: ignore[builtin-variable-shadowing]
             normalize_litellm_gemini_items(input)
         )
@@ -453,7 +540,8 @@ class CloudLLM(LLM):
 
         t0 = time.monotonic()
         try:
-            raw = await self._get_api_response(**api_kwargs, **extra_settings)
+            with calling_provider_in(invocation):
+                raw = await self._get_api_response(**api_kwargs, **extra_settings)
         except Exception as err:
             self._raise_mapped(err, output_schema=output_schema)
         try:
@@ -486,8 +574,9 @@ class CloudLLM(LLM):
             )
         return response
 
-    async def _generate_response_stream_once(
+    async def _call_provider_stream(
         self,
+        invocation: InferenceInvocation | None,
         input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
@@ -524,7 +613,8 @@ class CloudLLM(LLM):
 
         t0 = time.monotonic()
         try:
-            api_stream = await self._get_api_stream(**api_kwargs, **extra_settings)
+            with calling_provider_in(invocation):
+                api_stream = await self._get_api_stream(**api_kwargs, **extra_settings)
         except Exception as err:
             self._raise_mapped(err, output_schema=output_schema)
 
@@ -537,7 +627,8 @@ class CloudLLM(LLM):
         stream_error: LlmErrorEvent | None = None
         while True:
             try:
-                event = await anext(event_stream)
+                with calling_provider_in(invocation):
+                    event = await anext(event_stream)
             except StopAsyncIteration:
                 break
             except Exception as err:

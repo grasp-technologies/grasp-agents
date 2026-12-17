@@ -1,7 +1,8 @@
 """
 Tracing decorators using raw OpenTelemetry API.
 
-Follows the OTel library instrumentation pattern: depends only on opentelemetry-api.
+Follows the OTel library instrumentation pattern: depends on the OpenTelemetry
+API packages, not the SDK.
 If no TracerProvider is configured by the application, all spans are no-ops.
 """
 
@@ -10,12 +11,12 @@ import inspect
 import json
 import os
 import re
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
-from functools import wraps
+from functools import cache, wraps
 from logging import getLogger
-from typing import Any, cast, overload
+from typing import TYPE_CHECKING, Any, cast, overload
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -23,8 +24,35 @@ from opentelemetry.context import (
     _SUPPRESS_INSTRUMENTATION_KEY,  # ruff: ignore[import-private-name] # pyright: ignore[reportPrivateUsage]
     Context,
 )
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # ruff: ignore[import-private-name]
+    GEN_AI_AGENT_NAME,
+    GEN_AI_CONVERSATION_ID,
+    GEN_AI_INPUT_MESSAGES,
+    GEN_AI_OPERATION_NAME,
+    GEN_AI_OUTPUT_MESSAGES,
+    GEN_AI_SYSTEM_INSTRUCTIONS,
+    GEN_AI_TOOL_CALL_ARGUMENTS,
+    GEN_AI_TOOL_CALL_ID,
+    GEN_AI_TOOL_CALL_RESULT,
+    GEN_AI_TOOL_DEFINITIONS,
+    GEN_AI_TOOL_NAME,
+    GEN_AI_TOOL_TYPE,
+)
 from opentelemetry.trace.propagation import set_span_in_context
-from pydantic import BaseModel
+from opentelemetry.util.genai.handler import TelemetryHandler
+from opentelemetry.util.genai.invocation import InferenceInvocation
+from opentelemetry.util.genai.types import Error
+from opentelemetry.util.genai.utils import fq_exception_type
+from pydantic import BaseModel, TypeAdapter
+from pydantic_core import to_jsonable_python
+
+from grasp_agents.types.items import InputItem
+from grasp_agents.types.response import Response
+
+from . import gen_ai
+
+if TYPE_CHECKING:
+    from grasp_agents.tools.base import BaseTool, ToolChoice
 
 logger = getLogger(__name__)
 
@@ -52,26 +80,26 @@ class SpanKind(StrEnum):
 ATTR_SPAN_KIND = "grasp.span.kind"
 ATTR_ENTITY_NAME = "grasp.entity.name"
 ATTR_ENTITY_VERSION = "grasp.entity.version"
-ATTR_ENTITY_INPUT = "grasp.entity.input"
-ATTR_ENTITY_OUTPUT = "grasp.entity.output"
-ATTR_WORKFLOW_NAME = "grasp.workflow.name"
 ATTR_FAILED_ATTEMPTS = "grasp.processor.failed_attempts"
+ATTR_LLM_SETTINGS = "grasp.llm.settings"
 
-# OpenInference compatibility — Phoenix uses this to show span type icons
-ATTR_OI_SPAN_KIND = "openinference.span.kind"
-_GRASP_TO_OI_KIND: dict[str, str] = {
-    "workflow": "CHAIN",
-    "task": "CHAIN",
-    "agent": "AGENT",
-    "tool": "TOOL",
+_OPERATION_BY_KIND = {
+    "agent": gen_ai.INVOKE_AGENT,
+    "workflow": gen_ai.INVOKE_WORKFLOW,
+    "tool": gen_ai.EXECUTE_TOOL,
 }
+_TOOL_FRAMEWORK_KWARGS = frozenset(
+    {"ctx", "exec_id", "progress_callback", "path", "agent_ctx"}
+)
+_SHORTENABLE_TEXT_KEYS = ("content", "arguments", "response")
+_MIN_SHORTENED_TEXT_LENGTH = 200
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
 DEFAULT_EXCLUDE_FIELDS = {"_hidden_params", "responses"}
-_TRACER_NAME = "grasp_agents"
+TRACER_NAME = "grasp_agents"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -99,36 +127,72 @@ def _to_plain(obj: Any, exclude_fields: set[str] | None = None) -> Any:
     return obj
 
 
-def _truncate_if_needed(json_str: str) -> str:
+def _read_attribute_length_limit() -> int | None:
     limit_str = os.getenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT")
     if not limit_str:
-        return json_str
+        return None
     try:
         limit = int(limit_str)
     except ValueError:
-        return json_str
-    if limit <= 0 or len(json_str) <= limit:
-        return json_str
+        return None
+    return limit if limit > 0 else None
+
+
+def _truncate_if_needed(json_str: str) -> str:
+    limit = _read_attribute_length_limit()
+    return json_str if limit is None else _shorten_middle(json_str, limit)
+
+
+def _shorten_middle(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
     # Keep the head AND tail, dropping the middle: the start and end of a
     # prompt/response carry the most signal (the bulk is usually repetitive
     # context). Fitted within `limit` so the SDK's own head-only cap never fires.
-    marker = f" …[{len(json_str) - limit} chars]… "
+    marker = f" …[{len(text) - limit} chars]… "
     keep = limit - len(marker)
     if keep <= 0:
         # Limit too small to fit a head…tail marker — fall back to a head clip.
-        return json_str[:limit]
+        return text[:limit]
     head, tail = keep // 2, keep - keep // 2
     # Removing head+tail (not just the over-limit slice) raises the true omitted
     # count; recompute the marker so the result still fits within `limit`.
-    marker = f" …[{len(json_str) - head - tail} chars]… "
+    marker = f" …[{len(text) - head - tail} chars]… "
     keep = max(0, limit - len(marker))
     head, tail = keep // 2, keep - keep // 2
-    return (json_str[:head] + marker + json_str[len(json_str) - tail :])[:limit]
+    return (text[:head] + marker + text[len(text) - tail :])[:limit]
+
+
+def _dump_within_length_limit(messages: list[Any]) -> str:
+    dumped = json.dumps(messages, ensure_ascii=False)
+    limit = _read_attribute_length_limit()
+    if limit is None or len(dumped) <= limit:
+        return dumped
+    text_fields = list(_iter_shortenable_text_fields(messages))
+    while len(dumped) > limit and text_fields:
+        part, key = max(text_fields, key=lambda field: len(field[0][field[1]]))
+        target = len(part[key]) - (len(dumped) - limit)
+        if target < _MIN_SHORTENED_TEXT_LENGTH:
+            part[key] = _shorten_middle(part[key], _MIN_SHORTENED_TEXT_LENGTH)
+            text_fields.remove((part, key))
+        else:
+            part[key] = _shorten_middle(part[key], target)
+        dumped = json.dumps(messages, ensure_ascii=False)
+    return dumped if len(dumped) <= limit else _shorten_middle(dumped, limit)
+
+
+def _iter_shortenable_text_fields(
+    messages: Sequence[Any],
+) -> Iterator[tuple[dict[str, Any], str]]:
+    for message in messages:
+        for part in message.get("parts", [message]):
+            for key in _SHORTENABLE_TEXT_KEYS:
+                if isinstance(part.get(key), str):
+                    yield part, key
 
 
 def _should_send_prompts() -> bool:
-    val = os.getenv("GRASP_TRACE_CONTENT") or os.getenv("TRACELOOP_TRACE_CONTENT")
-    return (val or "true").lower() == "true"
+    return os.getenv("GRASP_TRACE_CONTENT", "true").lower() == "true"
 
 
 @contextmanager
@@ -137,11 +201,11 @@ def _suppressed_instrumentation() -> Generator[None, None, None]:
     Mark downstream auto-instrumentation suppressed for the duration.
 
     A ``tracing_enabled=False`` component must go fully dark: skipping its own
-    span still leaves provider-SDK auto-instrumentation (the OpenInference
-    openai / anthropic / google-genai instrumentors) emitting orphan spans for
-    the LLM calls the component makes. Instrumentors check the OTel context
-    keys set here — ``create_key`` appends a uuid, so the context-api key must
-    be the imported object, not a recreation. Mirrors
+    span still leaves provider-SDK auto-instrumentation (any instrumentor the
+    app installs for the openai, anthropic or google-genai SDK) emitting orphan
+    spans for the LLM calls the component makes. Instrumentors check the OTel
+    context keys set here — ``create_key`` appends a uuid, so the context-api
+    key must be the imported object, not a recreation. Mirrors
     ``opentelemetry.instrumentation.utils.suppress_instrumentation`` without
     depending on that package.
     """
@@ -202,14 +266,24 @@ def _set_span_attributes(
     entity_name: str,
     span_kind: SpanKind,
     version: int | None,
+    instance: Any | None,
+    kwargs: dict[str, Any],
 ) -> None:
-    span.set_attribute(ATTR_SPAN_KIND, span_kind.value)
-    span.set_attribute(ATTR_ENTITY_NAME, entity_name)
-    oi_kind = _GRASP_TO_OI_KIND.get(span_kind.value)
-    if oi_kind:
-        span.set_attribute(ATTR_OI_SPAN_KIND, oi_kind)
-    if span_kind in {SpanKind.WORKFLOW, SpanKind.AGENT}:
-        span.set_attribute(ATTR_WORKFLOW_NAME, entity_name)
+    operation = _OPERATION_BY_KIND.get(span_kind.value)
+    if operation is None:
+        span.set_attribute(ATTR_SPAN_KIND, span_kind.value)
+        span.set_attribute(ATTR_ENTITY_NAME, entity_name)
+    else:
+        span.set_attribute(GEN_AI_OPERATION_NAME, operation)
+        name = getattr(instance, "name", None) or entity_name
+        if span_kind == SpanKind.TOOL:
+            span.set_attribute(GEN_AI_TOOL_NAME, name)
+            span.set_attribute(GEN_AI_TOOL_TYPE, "function")
+            call_id = getattr(kwargs.get("agent_ctx"), "tool_call_id", None)
+            if call_id:
+                span.set_attribute(GEN_AI_TOOL_CALL_ID, call_id)
+        else:
+            span.set_attribute(GEN_AI_AGENT_NAME, name)
     if version:
         span.set_attribute(ATTR_ENTITY_VERSION, version)
 
@@ -293,7 +367,7 @@ def derive_session_span_context(session_key: str) -> Context:
     return set_span_in_context(trace.NonRecordingSpan(span_context))
 
 
-_DEFAULT_SESSION_ID_ATTRIBUTES = ("gen_ai.conversation.id",)
+_DEFAULT_SESSION_ID_ATTRIBUTES = (GEN_AI_CONVERSATION_ID,)
 
 
 def _session_id_attribute_keys() -> tuple[str, ...]:
@@ -401,7 +475,7 @@ def _run_span(
     parent_context = _resolve_run_span_context(instance)
     token = otel_context.attach(parent_context) if parent_context is not None else None
     try:
-        with trace.get_tracer(_TRACER_NAME).start_as_current_span(
+        with trace.get_tracer(TRACER_NAME).start_as_current_span(
             span_name,
             record_exception=False,
             set_status_on_exception=False,
@@ -412,25 +486,46 @@ def _run_span(
             otel_context.detach(token)
 
 
+def _dump_json(value: Any, exclude_fields: set[str] | None = None) -> str:
+    return json.dumps(
+        _to_plain(value, exclude_fields=exclude_fields),
+        default=str,
+        indent=2,
+        ensure_ascii=False,
+    )
+
+
+def _read_tool_input(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    if args:
+        return args[0]
+    if "inp" in kwargs:
+        return kwargs["inp"]
+    return {
+        key: value for key, value in kwargs.items() if key not in _TOOL_FRAMEWORK_KWARGS
+    }
+
+
 def _handle_span_input(
     span: trace.Span,
+    span_kind: SpanKind,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
     exclude_fields: set[str] | None = None,
 ) -> None:
-    if not span.is_recording():
+    if not span.is_recording() or not _should_send_prompts():
         return
     try:
-        if _should_send_prompts():
-            json_input = json.dumps(
-                {
-                    "args": _to_plain(list(args), exclude_fields=exclude_fields),
-                    "kwargs": _to_plain(kwargs, exclude_fields=exclude_fields),
-                },
-                default=str,
-                indent=2,
+        if span_kind == SpanKind.TOOL:
+            arguments = _dump_json(_read_tool_input(args, kwargs), exclude_fields)
+            span.set_attribute(
+                GEN_AI_TOOL_CALL_ARGUMENTS, _truncate_if_needed(arguments)
             )
-            span.set_attribute(ATTR_ENTITY_INPUT, _truncate_if_needed(json_input))
+        else:
+            text = _dump_json({"args": list(args), "kwargs": kwargs}, exclude_fields)
+            span.set_attribute(
+                GEN_AI_INPUT_MESSAGES,
+                _dump_within_length_limit(gen_ai.to_text_messages("user", text)),
+            )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
         # raises ValueError on circular refs and RecursionError on deeply
@@ -438,26 +533,178 @@ def _handle_span_input(
         span.record_exception(e)
 
 
-def _handle_span_output(
-    span: trace.Span,
-    res: Any,
-    exclude_fields: set[str] | None = None,
+def _handle_span_output(span: trace.Span, span_kind: SpanKind, res: Any) -> None:
+    if not span.is_recording() or not _should_send_prompts():
+        return
+    try:
+        text = _dump_json(res)
+        if span_kind == SpanKind.TOOL:
+            span.set_attribute(GEN_AI_TOOL_CALL_RESULT, _truncate_if_needed(text))
+        else:
+            span.set_attribute(
+                GEN_AI_OUTPUT_MESSAGES,
+                _dump_within_length_limit(gen_ai.to_text_messages("assistant", text)),
+            )
+    except (TypeError, ValueError, RecursionError) as e:
+        # Telemetry serialization must never fail the traced call. json.dumps
+        # raises ValueError on circular refs and RecursionError on deeply
+        # nested payloads; _to_plain can raise either too.
+        span.record_exception(e)
+
+
+# ---------------------------------------------------------------------------
+# Model-call spans
+# ---------------------------------------------------------------------------
+
+
+@cache
+def _get_telemetry_handler() -> TelemetryHandler:
+    return TelemetryHandler(instrumentation_scope_name=TRACER_NAME)
+
+
+@contextmanager
+def start_chat_span(
+    model: str,
+    provider: str | None,
+    settings: Mapping[str, Any],
+    input_items: Sequence[InputItem],
+    *,
+    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
+    tool_choice: "ToolChoice | None",
+    output_schema: Any | None,
+) -> Generator[InferenceInvocation | None, None, None]:
+    if not _tracing_enabled():
+        yield None
+        return
+    invocation = _get_telemetry_handler().inference(
+        gen_ai.to_standard_provider_name(provider), request_model=model
+    )
+    # Current only while calling the provider: see calling_provider_in.
+    invocation.suspend()
+    try:
+        _record_chat_settings(invocation, settings, tool_choice, output_schema)
+        _record_chat_content(invocation, input_items, tools)
+        yield invocation
+    except Exception as e:
+        sdk_error = e.__cause__ if isinstance(e.__cause__, Exception) else e
+        invocation.span.record_exception(sdk_error)
+        invocation.fail(
+            Error(
+                message=f"{type(sdk_error).__name__}: {sdk_error}",
+                type=fq_exception_type(sdk_error),
+                exception=sdk_error,
+            )
+        )
+        raise
+    finally:
+        invocation.stop()
+
+
+def _record_chat_settings(
+    invocation: InferenceInvocation,
+    settings: Mapping[str, Any],
+    tool_choice: "ToolChoice | None",
+    output_schema: Any | None,
 ) -> None:
-    if not span.is_recording():
-        return
-    try:
-        if _should_send_prompts():
-            json_output = json.dumps(
-                _to_plain(res, exclude_fields=exclude_fields),
-                default=str,
-                indent=2,
+    invocation.temperature = settings.get("temperature")
+    invocation.top_p = settings.get("top_p")
+    invocation.top_k = settings.get("top_k")
+    invocation.max_tokens = (
+        settings.get("max_tokens")
+        or settings.get("max_output_tokens")
+        or settings.get("max_completion_tokens")
+    )
+    invocation.seed = settings.get("seed")
+    invocation.frequency_penalty = settings.get("frequency_penalty")
+    invocation.presence_penalty = settings.get("presence_penalty")
+    invocation.stop_sequences = gen_ai.read_stop_sequences(settings)
+    invocation.reasoning_level = gen_ai.read_reasoning_level(settings)
+    if output_schema is not None:
+        invocation.output_type = gen_ai.JSON_OUTPUT
+    if invocation.span.is_recording():
+        request_settings = _build_request_settings(settings, tool_choice, output_schema)
+        invocation.attributes[ATTR_LLM_SETTINGS] = _truncate_if_needed(
+            json.dumps(
+                to_jsonable_python(request_settings, fallback=str), ensure_ascii=False
             )
-            span.set_attribute(ATTR_ENTITY_OUTPUT, _truncate_if_needed(json_output))
-    except (TypeError, ValueError, RecursionError) as e:
-        # Telemetry serialization must never fail the traced call. json.dumps
-        # raises ValueError on circular refs and RecursionError on deeply
-        # nested payloads; _to_plain can raise either too.
-        span.record_exception(e)
+        )
+
+
+def _build_request_settings(
+    settings: Mapping[str, Any],
+    tool_choice: "ToolChoice | None",
+    output_schema: Any | None,
+) -> dict[str, Any]:
+    request_settings = {
+        key: value for key, value in settings.items() if key != "extra_headers"
+    }
+    if tool_choice is not None:
+        request_settings["tool_choice"] = tool_choice
+    if output_schema is not None:
+        request_settings["output_schema"] = TypeAdapter(output_schema).json_schema()
+    return request_settings
+
+
+def _record_chat_content(
+    invocation: InferenceInvocation,
+    input_items: Sequence[InputItem],
+    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
+) -> None:
+    if not invocation.span.is_recording() or not _should_send_prompts():
+        return
+    system_instructions, messages = gen_ai.to_input_messages(input_items)
+    if system_instructions:
+        invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = _dump_within_length_limit(
+            system_instructions
+        )
+    invocation.attributes[GEN_AI_INPUT_MESSAGES] = _dump_within_length_limit(messages)
+    if tools:
+        invocation.attributes[GEN_AI_TOOL_DEFINITIONS] = _dump_within_length_limit(
+            gen_ai.to_tool_definitions(tools.values())
+        )
+
+
+@contextmanager
+def calling_provider_in(
+    invocation: InferenceInvocation | None,
+) -> Generator[None, None, None]:
+    if invocation is None:
+        yield
+        return
+    with invocation.activate(), _suppressed_instrumentation():
+        yield
+
+
+def record_chat_chunk(invocation: InferenceInvocation | None) -> None:
+    if invocation is not None:
+        invocation.record_stream_chunk()
+
+
+def record_chat_response(
+    invocation: InferenceInvocation | None, response: Response
+) -> None:
+    if invocation is None:
+        return
+    invocation.response_model_name = response.model
+    invocation.response_id = response.id
+    invocation.finish_reasons = [gen_ai.map_finish_reason(response)]
+    usage = response.usage
+    if usage is not None:
+        invocation.input_tokens = usage.input_tokens
+        invocation.output_tokens = usage.output_tokens
+        invocation.cache_read_input_tokens = (
+            usage.input_tokens_details.cached_tokens or None
+        )
+        invocation.cache_write_input_tokens = (
+            usage.input_tokens_details.cache_write_tokens or None
+        )
+        invocation.thinking_tokens = (
+            usage.output_tokens_details.reasoning_tokens or None
+        )
+    if invocation.span.is_recording() and _should_send_prompts():
+        invocation.attributes[GEN_AI_OUTPUT_MESSAGES] = _dump_within_length_limit(
+            gen_ai.to_output_messages(response)
+        )
 
 
 def _resolve_span_kind(instance: Any | None, default: SpanKind) -> SpanKind:
@@ -518,9 +765,13 @@ def _entity_method[F: Callable[..., Any]](
                         entity_name, resolved_kind, instance=instance, kwargs=kwargs
                     )
                     with _run_span(span_name, instance) as span:
-                        _set_span_attributes(span, entity_name, resolved_kind, version)
+                        _set_span_attributes(
+                            span, entity_name, resolved_kind, version, instance, kwargs
+                        )
                         _apply_caller_span_overrides(span, kwargs)
-                        _handle_span_input(span, input_args, kwargs, exclude_fields)
+                        _handle_span_input(
+                            span, resolved_kind, input_args, kwargs, exclude_fields
+                        )
                         # Track only the LAST item — buffering every yielded
                         # event multiplies memory by the tracing nesting depth.
                         last_item: Any = None
@@ -539,7 +790,7 @@ def _entity_method[F: Callable[..., Any]](
                             raise
                         finally:
                             if has_items:
-                                _handle_span_output(span, last_item)
+                                _handle_span_output(span, resolved_kind, last_item)
 
                 return cast("F", async_gen_wrap)
 
@@ -559,12 +810,16 @@ def _entity_method[F: Callable[..., Any]](
                     entity_name, resolved_kind, instance=instance, kwargs=kwargs
                 )
                 with _run_span(span_name, instance) as span:
-                    _set_span_attributes(span, entity_name, resolved_kind, version)
+                    _set_span_attributes(
+                        span, entity_name, resolved_kind, version, instance, kwargs
+                    )
                     _apply_caller_span_overrides(span, kwargs)
-                    _handle_span_input(span, input_args, kwargs, exclude_fields)
+                    _handle_span_input(
+                        span, resolved_kind, input_args, kwargs, exclude_fields
+                    )
                     try:
                         res = await fn(*args, **kwargs)
-                        _handle_span_output(span, res)
+                        _handle_span_output(span, resolved_kind, res)
                         return res
                     except Exception as e:
                         span.set_status(trace.Status(trace.StatusCode.ERROR, str(e)))
@@ -594,9 +849,13 @@ def _entity_method[F: Callable[..., Any]](
                     entity_name, resolved_kind, instance=instance, kwargs=kwargs
                 )
                 with _run_span(span_name, instance) as span:
-                    _set_span_attributes(span, entity_name, resolved_kind, version)
+                    _set_span_attributes(
+                        span, entity_name, resolved_kind, version, instance, kwargs
+                    )
                     _apply_caller_span_overrides(span, kwargs)
-                    _handle_span_input(span, input_args, kwargs, exclude_fields)
+                    _handle_span_input(
+                        span, resolved_kind, input_args, kwargs, exclude_fields
+                    )
                     # Track only the LAST item — see the async generator path.
                     last_item: Any = None
                     has_items = False
@@ -612,7 +871,7 @@ def _entity_method[F: Callable[..., Any]](
                         raise
                     finally:
                         if has_items:
-                            _handle_span_output(span, last_item)
+                            _handle_span_output(span, resolved_kind, last_item)
 
             return cast("F", sync_gen_wrap)
 
@@ -632,12 +891,16 @@ def _entity_method[F: Callable[..., Any]](
                 entity_name, resolved_kind, instance=instance, kwargs=kwargs
             )
             with _run_span(span_name, instance) as span:
-                _set_span_attributes(span, entity_name, resolved_kind, version)
+                _set_span_attributes(
+                    span, entity_name, resolved_kind, version, instance, kwargs
+                )
                 _apply_caller_span_overrides(span, kwargs)
-                _handle_span_input(span, input_args, kwargs, exclude_fields)
+                _handle_span_input(
+                    span, resolved_kind, input_args, kwargs, exclude_fields
+                )
                 try:
                     res = fn(*args, **kwargs)
-                    _handle_span_output(span, res)
+                    _handle_span_output(span, resolved_kind, res)
                     return res
                 except Exception as e:
                     span.set_status(trace.Status(trace.StatusCode.ERROR, str(e)))

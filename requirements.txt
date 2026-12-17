@@ -110,16 +110,27 @@ openai==2.54.0
     #   litellm
 opentelemetry-api==1.45.2
     # via
+    #   opentelemetry-instrumentation
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
+    #   opentelemetry-util-genai
+opentelemetry-instrumentation==0.66b2
+    # via opentelemetry-util-genai
 opentelemetry-sdk==1.45.2
     # via grasp-agents (pyproject.toml)
 opentelemetry-semantic-conventions==0.66b2
-    # via opentelemetry-sdk
+    # via
+    #   grasp-agents (pyproject.toml)
+    #   opentelemetry-instrumentation
+    #   opentelemetry-sdk
+    #   opentelemetry-util-genai
+opentelemetry-util-genai==1.3b0
+    # via grasp-agents (pyproject.toml)
 packaging==26.3
     # via
     #   huggingface-hub
     #   litellm
+    #   opentelemetry-instrumentation
 propcache==0.5.4
     # via
     #   aiohttp
@@ -201,6 +212,10 @@ urllib3==2.8.0
     # via
     #   botocore
     #   requests
+wrapt==2.5.2
+    # via
+    #   opentelemetry-instrumentation
+    #   opentelemetry-util-genai
 yarl==1.25.1
     # via aiohttp
 zipp==4.1.2

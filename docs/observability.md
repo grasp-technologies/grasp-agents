@@ -11,8 +11,9 @@ consoles render the event stream for people.
 |---|---|---|
 | `traced`, `SpanKind` | `telemetry/decorators.py` | Span decorator for functions and methods |
 | `init_tracing`, `add_exporter`, `add_otlp_http_exporter`, `SessionSpanProcessor` | `telemetry/setup.py` | TracerProvider setup |
-| `init_phoenix` | `telemetry/phoenix.py` | Phoenix exporter + provider instrumentation (`phoenix` extra) |
+| `init_phoenix`, `PhoenixSpanExporter` | `telemetry/phoenix.py` | Phoenix exporter (`phoenix` extra) |
 | `FilteringExporter`, `LogScopeExporter`, `NoopExporter` | `telemetry/exporters.py` | Exporter wrappers / debugging |
+| OpenTelemetry GenAI names and message conversion | `telemetry/gen_ai.py` | The attribute names spans carry |
 | `set_run_span_attributes`, `derive_session_span_context` | `telemetry/decorators.py` | Enrich and correlate spans |
 | `enable_verbose_stdout_logging`, `setup_logging` | `grasp_logging.py` (root exports) | Opt-in log output |
 | `body_for_log`, `log_context`, `install_log_correlation`, `SecretRedactingFilter` | `grasp_logging.py` | Logging conventions |
@@ -32,41 +33,84 @@ init_tracing(project_name="my-app")   # global provider + SessionSpanProcessor; 
 init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
 ```
 
-- `init_tracing` installs a `TracerProvider` (service name and
-  `openinference.project.name` set to `project_name`) unless one is already
-  set, and returns it.
+- `init_tracing` installs a `TracerProvider` (service name set to
+  `project_name`) unless one is already set, and returns it.
 - `add_exporter(exporter, provider=None, batch=True)` attaches any OTel
   `SpanExporter`. `add_otlp_http_exporter(endpoint=, headers=)` does so for
   OTLP/HTTP; it needs `opentelemetry-exporter-otlp-proto-http`, which is not a
   dependency.
-- `init_phoenix(batch=False, use_litellm_instr=True, use_llm_provider_instr=True,
-  project_name=..., collector_endpoint=None)` sends spans to `collector_endpoint`,
-  else `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` (it logs a warning and does nothing
-  when neither is set), creates the provider if needed, and adds an
-  OpenInference span processor (converting OpenLLMetry-style attributes) plus an
-  OTLP/HTTP exporter wrapped in `FilteringExporter`. The exporter sends
-  `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names another server than the
-  collector's (other headers come from `OTEL_EXPORTER_OTLP_HEADERS`). The filter drops spans
-  whose `gen_ai.system` / `gen_ai.provider.name` is an LLM provider (those calls
-  are already captured by the OpenInference instrumentors) and cloud metadata
-  requests. It then applies the OpenInference instrumentors for LiteLLM, OpenAI,
-  Anthropic and Google GenAI, each only if installed. Calling it twice on one
-  provider is a no-op.
+- `init_phoenix(batch=False, project_name=..., collector_endpoint=None)` sends
+  spans to `collector_endpoint`, else `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` (it
+  logs a warning and does nothing when neither is set), creates the provider
+  if needed, and adds an OTLP/HTTP exporter wrapped in `PhoenixSpanExporter`
+  and `FilteringExporter`.
+  - The exporter sends the header `x-project-name: <project_name>`, which picks
+    the Phoenix project, and `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names
+    another server than the collector's.
+  - `PhoenixSpanExporter` adds the OpenInference names Phoenix reads that the
+    GenAI conventions lack. On step spans it moves a one-text input or output
+    message to `input.value` / `output.value` (`text/plain`), which Phoenix
+    shows as the span's input and output and in Sessions. It copies a tool's
+    `gen_ai.tool.call.arguments` to `input.value`, and marks workflow and task
+    spans `CHAIN`. On `chat` spans it moves `grasp.llm.settings` to
+    `llm.invocation_parameters`; Phoenix converts the `gen_ai.*` names itself.
+  - The filter drops cloud metadata requests.
+  - It installs no provider SDK instrumentors: grasp-agents writes a `chat`
+    span for every model call it makes. An app that also calls a provider SDK
+    directly can install an instrumentor for it; inside a `chat` span it is
+    suppressed.
+  - Calling it twice on one provider is a no-op.
 
-**Spans.** `@traced(name=, version=, span_kind=)` wraps `Processor.run_stream`
+**Spans.** Spans use the OpenTelemetry
+[GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai),
+with the attribute names of `opentelemetry-semantic-conventions`
+(`opentelemetry.semconv._incubating.attributes.gen_ai_attributes`), so any
+backend that reads them shows grasp-agents traces.
+
+`@traced(name=, version=, span_kind=)` wraps `Processor.run_stream`
 (`processor`), `AgentLoop` LLM calls (`generate`,
 `force_generate_final_answer`), `BaseTool` runs (`tool`) and
 `Runner.run_stream` (`runner_run`). The span kind comes from the instance's
 `_span_kind` (`agent` for `LLMAgent`, `workflow` for workflows, `task` by
-default, `tool` for tools) and is mirrored to `openinference.span.kind`.
-Agent, workflow and tool spans are named `<name>.<entity>[<exec_id>]`.
+default, `tool` for tools). Agent, workflow and tool spans are named
+`<name>.<entity>[<exec_id>]`.
+
+| Span kind | Identity | Input and output (content capture) |
+|---|---|---|
+| agent | `gen_ai.operation.name = invoke_agent`, `gen_ai.agent.name` | `gen_ai.input.messages`: one user message with the call's arguments as JSON; `gen_ai.output.messages`: one assistant message with the result as JSON |
+| workflow | `gen_ai.operation.name = invoke_workflow`, `gen_ai.agent.name` | as for agent |
+| tool | `gen_ai.operation.name = execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.type = function`, `gen_ai.tool.call.id` | `gen_ai.tool.call.arguments` (the tool input only), `gen_ai.tool.call.result` |
+| task | `grasp.span.kind = task`, `grasp.entity.name` | as for agent |
+
+Every step span may also carry `grasp.entity.version`,
+`grasp.processor.failed_attempts` (retries of a processor run, with each
+exception recorded) and `gen_ai.conversation.id` (the session key, see below).
+JSON keeps non-ASCII text as written.
+
+**Model calls.** Each attempt at a provider, retries included, is one `chat
+{model}` span (kind `CLIENT`) under the step that made it, written with the
+`TelemetryHandler` of `opentelemetry-util-genai`. Its message-content setting
+(`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`) is not used: grasp-agents
+writes the messages itself under `GRASP_TRACE_CONTENT`, so long and non-ASCII
+messages stay valid JSON within the length limit.
 
 | Attribute | Value |
 |---|---|
-| `grasp.span.kind`, `grasp.entity.name`, `grasp.entity.version`, `grasp.workflow.name` | identity |
-| `grasp.entity.input`, `grasp.entity.output` | JSON of the call's input and output (content capture) |
-| `grasp.processor.failed_attempts` | retries of a processor run (`max_retries`), with each exception recorded |
-| `gen_ai.conversation.id` | session key (see below) |
+| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, else the configured name, empty when unknown), the requested model |
+| `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.top_k`, `.seed`, `.frequency_penalty`, `.presence_penalty`, `.stop_sequences`, `.reasoning.level` | when set (`stop_sequences` from `stop_sequences` or `stop`; `reasoning.level` from `reasoning_effort` or `reasoning.effort`) |
+| `gen_ai.output.type` | `json` when the call sends an output schema to the provider (`apply_output_schema_via_provider=True`) |
+| `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk` | on streamed calls: `true`, and the seconds until the first event |
+| `grasp.llm.settings` | every request setting as JSON, plus `tool_choice` and, when sent to the provider, the output schema's JSON schema; `extra_headers` is left out. Recorded even when `GRASP_TRACE_CONTENT` is `false` |
+| `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response |
+| `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
+| `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). Images and files are named, not copied |
+| `gen_ai.tool.definitions` | the tools offered to the model: name, description and parameter schema (content capture) |
+
+A provider error sets the span's status to ERROR, with the SDK exception's
+class name first in the message. It also sets `error.type` and records the
+exception as a span event. Only the provider SDK call runs with the span
+current, so spans a caller opens while consuming a stream are not its children.
+Provider SDK instrumentation is suppressed during the call.
 
 Pass `span_name=` / `span_attributes=` to `run` / `run_stream`, or call
 `set_run_span_attributes(**attrs)` mid-run (see [Hooks](hooks.md#run-spans)).
@@ -92,8 +136,8 @@ settings cascade to children.
 | Environment variable | Effect |
 |---|---|
 | `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` | Phoenix collector URL for `init_phoenix` |
-| `GRASP_TRACE_CONTENT` (alias `TRACELOOP_TRACE_CONTENT`) | `false` stops recording inputs/outputs on spans; default `true` |
-| `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` | truncate recorded content to this many characters, keeping head and tail |
+| `GRASP_TRACE_CONTENT` | `false` stops recording inputs, outputs and messages on spans; default `true` |
+| `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` | fit recorded content within this many characters: messages lose the middle of their longest texts and stay valid JSON; other values keep their head and tail |
 | `GRASP_SESSION_ID_ATTRIBUTES` | span attribute keys for the session id |
 
 ## Logging
@@ -202,8 +246,10 @@ Both wrap an event stream and yield every event through. See
 
 ## Limitations
 
-- There are no OTel metrics or logs exports; usage is available in-process
-  (`UsageTracker`) and on spans.
+- grasp-agents sets up no metrics or logs export; usage is available
+  in-process (`UsageTracker`) and on spans. The OTel GenAI helper behind the
+  spans records model-call metrics (duration, tokens, time to first chunk) to
+  the global `MeterProvider`, so they appear only if the app registers one.
 - Cost is only as current as the installed LiteLLM pricing table.
 
 ## See also
