@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from enum import StrEnum
 from functools import cache, wraps
 from logging import getLogger
-from typing import Any, cast, overload
+from typing import TYPE_CHECKING, Any, cast, overload
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -34,6 +34,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # 
     GEN_AI_TOOL_CALL_ARGUMENTS,
     GEN_AI_TOOL_CALL_ID,
     GEN_AI_TOOL_CALL_RESULT,
+    GEN_AI_TOOL_DEFINITIONS,
     GEN_AI_TOOL_NAME,
     GEN_AI_TOOL_TYPE,
 )
@@ -42,12 +43,16 @@ from opentelemetry.util.genai.handler import TelemetryHandler
 from opentelemetry.util.genai.invocation import InferenceInvocation
 from opentelemetry.util.genai.types import Error
 from opentelemetry.util.genai.utils import fq_exception_type
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
+from pydantic_core import to_jsonable_python
 
 from grasp_agents.types.items import InputItem
 from grasp_agents.types.response import Response
 
 from . import gen_ai
+
+if TYPE_CHECKING:
+    from grasp_agents.tools.base import BaseTool, ToolChoice
 
 logger = getLogger(__name__)
 
@@ -76,6 +81,7 @@ ATTR_SPAN_KIND = "grasp.span.kind"
 ATTR_ENTITY_NAME = "grasp.entity.name"
 ATTR_ENTITY_VERSION = "grasp.entity.version"
 ATTR_FAILED_ATTEMPTS = "grasp.processor.failed_attempts"
+ATTR_LLM_SETTINGS = "grasp.llm.settings"
 
 _OPERATION_BY_KIND = {
     "agent": gen_ai.INVOKE_AGENT,
@@ -195,11 +201,11 @@ def _suppressed_instrumentation() -> Generator[None, None, None]:
     Mark downstream auto-instrumentation suppressed for the duration.
 
     A ``tracing_enabled=False`` component must go fully dark: skipping its own
-    span still leaves provider-SDK auto-instrumentation (the OpenInference
-    openai / anthropic / google-genai instrumentors) emitting orphan spans for
-    the LLM calls the component makes. Instrumentors check the OTel context
-    keys set here — ``create_key`` appends a uuid, so the context-api key must
-    be the imported object, not a recreation. Mirrors
+    span still leaves provider-SDK auto-instrumentation (any instrumentor the
+    app installs for the openai, anthropic or google-genai SDK) emitting orphan
+    spans for the LLM calls the component makes. Instrumentors check the OTel
+    context keys set here — ``create_key`` appends a uuid, so the context-api
+    key must be the imported object, not a recreation. Mirrors
     ``opentelemetry.instrumentation.utils.suppress_instrumentation`` without
     depending on that package.
     """
@@ -562,6 +568,10 @@ def start_chat_span(
     provider: str | None,
     settings: Mapping[str, Any],
     input_items: Sequence[InputItem],
+    *,
+    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
+    tool_choice: "ToolChoice | None",
+    output_schema: Any | None,
 ) -> Generator[InferenceInvocation | None, None, None]:
     if not _tracing_enabled():
         yield None
@@ -572,7 +582,8 @@ def start_chat_span(
     # Current only while calling the provider: see calling_provider_in.
     invocation.suspend()
     try:
-        _record_chat_request(invocation, settings, input_items)
+        _record_chat_settings(invocation, settings, tool_choice, output_schema)
+        _record_chat_content(invocation, input_items, tools)
         yield invocation
     except Exception as e:
         sdk_error = e.__cause__ if isinstance(e.__cause__, Exception) else e
@@ -589,27 +600,67 @@ def start_chat_span(
         invocation.stop()
 
 
-def _record_chat_request(
+def _record_chat_settings(
     invocation: InferenceInvocation,
     settings: Mapping[str, Any],
-    input_items: Sequence[InputItem],
+    tool_choice: "ToolChoice | None",
+    output_schema: Any | None,
 ) -> None:
     invocation.temperature = settings.get("temperature")
     invocation.top_p = settings.get("top_p")
+    invocation.top_k = settings.get("top_k")
     invocation.max_tokens = (
         settings.get("max_tokens")
         or settings.get("max_output_tokens")
         or settings.get("max_completion_tokens")
     )
+    invocation.seed = settings.get("seed")
+    invocation.frequency_penalty = settings.get("frequency_penalty")
+    invocation.presence_penalty = settings.get("presence_penalty")
+    invocation.stop_sequences = gen_ai.read_stop_sequences(settings)
     invocation.reasoning_level = gen_ai.read_reasoning_level(settings)
-    if invocation.span.is_recording() and _should_send_prompts():
-        system_instructions, messages = gen_ai.to_input_messages(input_items)
-        if system_instructions:
-            invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = (
-                _dump_within_length_limit(system_instructions)
+    if output_schema is not None:
+        invocation.output_type = gen_ai.JSON_OUTPUT
+    if invocation.span.is_recording():
+        request_settings = _build_request_settings(settings, tool_choice, output_schema)
+        invocation.attributes[ATTR_LLM_SETTINGS] = _truncate_if_needed(
+            json.dumps(
+                to_jsonable_python(request_settings, fallback=str), ensure_ascii=False
             )
-        invocation.attributes[GEN_AI_INPUT_MESSAGES] = _dump_within_length_limit(
-            messages
+        )
+
+
+def _build_request_settings(
+    settings: Mapping[str, Any],
+    tool_choice: "ToolChoice | None",
+    output_schema: Any | None,
+) -> dict[str, Any]:
+    request_settings = {
+        key: value for key, value in settings.items() if key != "extra_headers"
+    }
+    if tool_choice is not None:
+        request_settings["tool_choice"] = tool_choice
+    if output_schema is not None:
+        request_settings["output_schema"] = TypeAdapter(output_schema).json_schema()
+    return request_settings
+
+
+def _record_chat_content(
+    invocation: InferenceInvocation,
+    input_items: Sequence[InputItem],
+    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
+) -> None:
+    if not invocation.span.is_recording() or not _should_send_prompts():
+        return
+    system_instructions, messages = gen_ai.to_input_messages(input_items)
+    if system_instructions:
+        invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = _dump_within_length_limit(
+            system_instructions
+        )
+    invocation.attributes[GEN_AI_INPUT_MESSAGES] = _dump_within_length_limit(messages)
+    if tools:
+        invocation.attributes[GEN_AI_TOOL_DEFINITIONS] = _dump_within_length_limit(
+            gen_ai.to_tool_definitions(tools.values())
         )
 
 
@@ -622,6 +673,11 @@ def calling_provider_in(
         return
     with invocation.activate(), _suppressed_instrumentation():
         yield
+
+
+def record_chat_chunk(invocation: InferenceInvocation | None) -> None:
+    if invocation is not None:
+        invocation.record_stream_chunk()
 
 
 def record_chat_response(

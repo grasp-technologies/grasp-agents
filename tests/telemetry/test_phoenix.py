@@ -3,7 +3,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from grasp_agents.telemetry.exporters import FilteringExporter, PhoenixSpanExporter
+from grasp_agents.telemetry.phoenix import PhoenixSpanExporter
 
 _QUESTION = '[{"role": "user", "parts": [{"type": "text", "content": "question"}]}]'
 _ANSWER = '[{"role": "assistant", "parts": [{"type": "text", "content": "answer"}]}]'
@@ -77,6 +77,17 @@ _CONVERSATION = (
         ),
         pytest.param(
             {
+                "gen_ai.operation.name": "chat",
+                "grasp.llm.settings": '{"temperature": 0.2}',
+            },
+            {
+                "gen_ai.operation.name": "chat",
+                "llm.invocation_parameters": '{"temperature": 0.2}',
+            },
+            id="chat_settings_become_invocation_parameters",
+        ),
+        pytest.param(
+            {
                 "gen_ai.operation.name": "execute_tool",
                 "gen_ai.tool.name": "add",
                 "gen_ai.tool.call.arguments": '{"a": 1}',
@@ -135,25 +146,3 @@ def test_phoenix_exporter_hands_on_spans_in_phoenix_form(
 
     [exported_span] = inner_exporter.get_finished_spans()
     assert dict(exported_span.attributes or {}) == exported_attributes
-
-
-def test_filtering_exporter_keeps_grasp_agents_spans_of_blocked_providers() -> None:
-    inner_exporter = InMemorySpanExporter()
-    tracer_provider = TracerProvider()
-    tracer_provider.add_span_processor(
-        SimpleSpanProcessor(
-            FilteringExporter(inner_exporter, llm_provider_blocklist={"openai"})
-        )
-    )
-
-    for tracer_name in ("grasp_agents", "openinference.instrumentation.openai"):
-        tracer_provider.get_tracer(tracer_name).start_span(
-            "chat gpt-test", attributes={"gen_ai.provider.name": "openai"}
-        ).end()
-
-    exported_scopes = [
-        span.instrumentation_scope.name
-        for span in inner_exporter.get_finished_spans()
-        if span.instrumentation_scope is not None
-    ]
-    assert exported_scopes == ["grasp_agents"]

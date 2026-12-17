@@ -22,6 +22,7 @@ from opentelemetry.sdk.trace.export import (
     SpanExporter,
     SpanExportResult,
 )
+from pydantic import BaseModel
 
 from grasp_agents.agent.llm_agent import LLMAgent
 from grasp_agents.processors.processor import Processor
@@ -646,7 +647,16 @@ class TestChatSpan:
         )
 
         await _generate(
-            llm, _USER_INPUT, stream=stream, top_p=0.9, max_output_tokens=256
+            llm,
+            _USER_INPUT,
+            stream=stream,
+            top_p=0.9,
+            max_output_tokens=256,
+            seed=7,
+            top_k=40,
+            frequency_penalty=0.1,
+            presence_penalty=0.2,
+            stop_sequences=["END"],
         )
 
         (span,) = _chat_spans()
@@ -660,6 +670,14 @@ class TestChatSpan:
             "gen_ai.request.temperature": 0.2,
             "gen_ai.request.top_p": 0.9,
             "gen_ai.request.max_tokens": 256,
+            "gen_ai.request.seed": 7,
+            "gen_ai.request.top_k": 40,
+            "gen_ai.request.frequency_penalty": 0.1,
+            "gen_ai.request.presence_penalty": 0.2,
+            "gen_ai.request.stop_sequences": ("END",),
+            "gen_ai.request.stream": True if stream else None,
+            "gen_ai.tool.definitions": None,
+            "gen_ai.output.type": None,
             "gen_ai.response.model": "gpt-test-2025-01-01",
             "gen_ai.response.id": "resp_1",
             "gen_ai.response.finish_reasons": ("stop",),
@@ -671,6 +689,114 @@ class TestChatSpan:
         }
         attrs = span.attributes or {}
         assert {key: attrs.get(key) for key in expected} == expected
+        if stream:
+            assert float(attrs["gen_ai.response.time_to_first_chunk"]) >= 0
+        else:
+            assert "gen_ai.response.time_to_first_chunk" not in attrs
+
+    @pytest.mark.parametrize(
+        ("stop", "stop_sequences"),
+        [
+            pytest.param("END", ("END",), id="one_string"),
+            pytest.param(["END", "DONE"], ("END", "DONE"), id="list"),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_openai_stop_as_stop_sequences(
+        self, stop: str | list[str], stop_sequences: tuple[str, ...]
+    ) -> None:
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            _USER_INPUT, stop=stop
+        )
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert attrs["gen_ai.request.stop_sequences"] == stop_sequences
+
+    @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_tool_definitions_and_output_type(self, stream: bool) -> None:
+        llm = _RecordingCloudLLM(
+            model_name="gpt-test",
+            apply_output_schema_via_provider=True,
+            served=_text_response('{"a": 2, "b": 2}'),
+        )
+
+        await _generate(
+            llm,
+            _USER_INPUT,
+            stream=stream,
+            tools={"add": AddTool()},
+            output_schema=AddInput,
+        )
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert json.loads(str(attrs["gen_ai.tool.definitions"])) == [
+            {
+                "type": "function",
+                "name": "add",
+                "description": "Add two integers and return their sum.",
+                "parameters": AddInput.model_json_schema(),
+            }
+        ]
+        assert attrs["gen_ai.output.type"] == "json"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_all_request_settings_as_one_json(self) -> None:
+        llm = _RecordingCloudLLM(
+            model_name="gpt-test",
+            llm_settings={
+                "temperature": 0.2,
+                "top_p": 0.5,
+                "reasoning": Reasoning(effort="high"),
+                "extra_headers": {"Authorization": "Bearer secret"},
+            },
+            apply_output_schema_via_provider=True,
+            served=_text_response('{"a": 2, "b": 2}'),
+        )
+
+        await llm.generate_response(
+            _USER_INPUT, top_p=0.9, tool_choice="required", output_schema=AddInput
+        )
+
+        (span,) = _chat_spans()
+        settings = json.loads(str((span.attributes or {})["grasp.llm.settings"]))
+        assert settings.pop("reasoning")["effort"] == "high"
+        assert settings == {
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "tool_choice": "required",
+            "output_schema": AddInput.model_json_schema(),
+        }
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_settings_keep_every_key_of_the_output_schema(self) -> None:
+        class SurveyAnswers(BaseModel):
+            responses: list[str]
+
+        await _RecordingCloudLLM(
+            model_name="gpt-test",
+            apply_output_schema_via_provider=True,
+            served=_text_response('{"responses": ["yes"]}'),
+        ).generate_response(_USER_INPUT, output_schema=SurveyAnswers)
+
+        (span,) = _chat_spans()
+        settings = json.loads(str((span.attributes or {})["grasp.llm.settings"]))
+        assert settings["output_schema"] == SurveyAnswers.model_json_schema()
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_output_schema_not_sent_to_the_provider_is_not_recorded(
+        self,
+    ) -> None:
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            _USER_INPUT, output_schema=str
+        )
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        assert "gen_ai.output.type" not in attrs
+        assert "output_schema" not in json.loads(str(attrs["grasp.llm.settings"]))
 
     @pytest.mark.parametrize(
         ("llm_settings", "call_settings"),
@@ -1062,7 +1188,7 @@ class TestTraceContentGate:
     async def test_content_off_records_no_content(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """No span carries messages, tool arguments or results; usage stays."""
+        """No span carries messages, tool definitions, arguments or results."""
         monkeypatch.setenv("GRASP_TRACE_CONTENT", "false")
 
         @traced(name="echo")
@@ -1072,15 +1198,19 @@ class TestTraceContentGate:
         await echo("private")
         await AddTool().run(AddInput(a=1, b=2))
         await _RecordingCloudLLM(model_name="gpt-test").generate_response(
-            [InputMessageItem.from_text("Be brief.", role="system"), *_USER_INPUT]
+            [InputMessageItem.from_text("Be brief.", role="system"), *_USER_INPUT],
+            tools={"add": AddTool()},
         )
 
         (chat_span,) = _chat_spans()
-        assert (chat_span.attributes or {})["gen_ai.usage.input_tokens"] == 10
+        chat_attrs = chat_span.attributes or {}
+        assert chat_attrs["gen_ai.usage.input_tokens"] == 10
+        assert "grasp.llm.settings" in chat_attrs
         content_keys = {
             "gen_ai.system_instructions",
             "gen_ai.input.messages",
             "gen_ai.output.messages",
+            "gen_ai.tool.definitions",
             "gen_ai.tool.call.arguments",
             "gen_ai.tool.call.result",
         }
@@ -1125,13 +1255,9 @@ class TestTelemetrySetup:
         provider = init_tracing(project_name="test")
         try:
             with patch.object(provider, "add_span_processor") as add_mock:
-                phoenix_mod.init_phoenix(
-                    use_litellm_instr=False, use_llm_provider_instr=False
-                )
+                phoenix_mod.init_phoenix()
                 first_calls = add_mock.call_count
-                phoenix_mod.init_phoenix(
-                    use_litellm_instr=False, use_llm_provider_instr=False
-                )
+                phoenix_mod.init_phoenix()
             assert first_calls == 1
             assert add_mock.call_count == first_calls
         finally:
@@ -1151,8 +1277,6 @@ class TestTelemetrySetup:
         try:
             with patch.object(provider, "add_span_processor") as add_mock:
                 phoenix_mod.init_phoenix(
-                    use_litellm_instr=False,
-                    use_llm_provider_instr=False,
                     project_name="evals-project",
                     collector_endpoint=(
                         f"http://127.0.0.1:{server.server_address[1]}/v1/traces"

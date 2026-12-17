@@ -1,5 +1,5 @@
 from collections.abc import Iterable, Mapping
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
 
@@ -16,10 +16,14 @@ from grasp_agents.types.items import (
 )
 from grasp_agents.types.response import Response
 
+if TYPE_CHECKING:
+    from grasp_agents.tools.base import BaseTool
+
 CHAT = "chat"
 INVOKE_AGENT = "invoke_agent"
 INVOKE_WORKFLOW = "invoke_workflow"
 EXECUTE_TOOL = "execute_tool"
+JSON_OUTPUT = "json"
 
 _STANDARD_PROVIDER_NAMES = {
     "gemini": "gcp.gemini",
@@ -46,6 +50,27 @@ def read_reasoning_level(settings: Mapping[str, Any]) -> str | None:
     if isinstance(reasoning, Mapping):
         return cast("Mapping[str, Any]", reasoning).get("effort")
     return settings.get("reasoning_effort")
+
+
+def read_stop_sequences(settings: Mapping[str, Any]) -> list[str] | None:
+    stop = settings.get("stop_sequences") or settings.get("stop")
+    if isinstance(stop, str):
+        return [stop]
+    return stop
+
+
+def to_tool_definitions(
+    tools: Iterable["BaseTool[BaseModel, Any, Any]"],
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.llm_in_type.model_json_schema(),
+        }
+        for tool in tools
+    ]
 
 
 def map_finish_reason(response: Response) -> str:

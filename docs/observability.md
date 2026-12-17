@@ -11,8 +11,8 @@ consoles render the event stream for people.
 |---|---|---|
 | `traced`, `SpanKind` | `telemetry/decorators.py` | Span decorator for functions and methods |
 | `init_tracing`, `add_exporter`, `add_otlp_http_exporter`, `SessionSpanProcessor` | `telemetry/setup.py` | TracerProvider setup |
-| `init_phoenix` | `telemetry/phoenix.py` | Phoenix exporter + provider instrumentation (`phoenix` extra) |
-| `FilteringExporter`, `PhoenixSpanExporter`, `LogScopeExporter`, `NoopExporter` | `telemetry/exporters.py` | Exporter wrappers / debugging |
+| `init_phoenix`, `PhoenixSpanExporter` | `telemetry/phoenix.py` | Phoenix exporter (`phoenix` extra) |
+| `FilteringExporter`, `LogScopeExporter`, `NoopExporter` | `telemetry/exporters.py` | Exporter wrappers / debugging |
 | OpenTelemetry GenAI names and message conversion | `telemetry/gen_ai.py` | The attribute names spans carry |
 | `set_run_span_attributes`, `derive_session_span_context` | `telemetry/decorators.py` | Enrich and correlate spans |
 | `enable_verbose_stdout_logging`, `setup_logging` | `grasp_logging.py` (root exports) | Opt-in log output |
@@ -39,11 +39,11 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
   `SpanExporter`. `add_otlp_http_exporter(endpoint=, headers=)` does so for
   OTLP/HTTP; it needs `opentelemetry-exporter-otlp-proto-http`, which is not a
   dependency.
-- `init_phoenix(batch=False, use_litellm_instr=True, use_llm_provider_instr=True,
-  project_name=..., collector_endpoint=None)` sends spans to `collector_endpoint`,
-  else `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` (it logs a warning and does nothing
-  when neither is set), creates the provider if needed, and adds an OTLP/HTTP
-  exporter wrapped in `PhoenixSpanExporter` and `FilteringExporter`.
+- `init_phoenix(batch=False, project_name=..., collector_endpoint=None)` sends
+  spans to `collector_endpoint`, else `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` (it
+  logs a warning and does nothing when neither is set), creates the provider
+  if needed, and adds an OTLP/HTTP exporter wrapped in `PhoenixSpanExporter`
+  and `FilteringExporter`.
   - The exporter sends the header `x-project-name: <project_name>`, which picks
     the Phoenix project, and `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names
     another server than the collector's.
@@ -52,13 +52,12 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
     message to `input.value` / `output.value` (`text/plain`), which Phoenix
     shows as the span's input and output and in Sessions. It copies a tool's
     `gen_ai.tool.call.arguments` to `input.value`, and marks workflow and task
-    spans `CHAIN`. Phoenix converts the `gen_ai.*` names itself, so `chat`
-    spans pass unchanged.
-  - The filter drops spans whose `gen_ai.system` / `gen_ai.provider.name` is
-    an LLM provider, except grasp-agents' own `chat` spans, and cloud metadata
-    requests. It then applies the OpenInference instrumentors for LiteLLM,
-    OpenAI, Anthropic and Google GenAI, each only if installed. They trace
-    model calls made outside grasp-agents; inside a `chat` span they are
+    spans `CHAIN`. On `chat` spans it moves `grasp.llm.settings` to
+    `llm.invocation_parameters`; Phoenix converts the `gen_ai.*` names itself.
+  - The filter drops cloud metadata requests.
+  - It installs no provider SDK instrumentors: grasp-agents writes a `chat`
+    span for every model call it makes. An app that also calls a provider SDK
+    directly can install an instrumentor for it; inside a `chat` span it is
     suppressed.
   - Calling it twice on one provider is a no-op.
 
@@ -98,10 +97,14 @@ messages stay valid JSON within the length limit.
 | Attribute | Value |
 |---|---|
 | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, else the configured name, empty when unknown), the requested model |
-| `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.reasoning.level` | when set (`reasoning.level` from `reasoning_effort` or `reasoning.effort`) |
+| `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.top_k`, `.seed`, `.frequency_penalty`, `.presence_penalty`, `.stop_sequences`, `.reasoning.level` | when set (`stop_sequences` from `stop_sequences` or `stop`; `reasoning.level` from `reasoning_effort` or `reasoning.effort`) |
+| `gen_ai.output.type` | `json` when the call sends an output schema to the provider (`apply_output_schema_via_provider=True`) |
+| `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk` | on streamed calls: `true`, and the seconds until the first event |
+| `grasp.llm.settings` | every request setting as JSON, plus `tool_choice` and, when sent to the provider, the output schema's JSON schema; `extra_headers` is left out. Recorded even when `GRASP_TRACE_CONTENT` is `false` |
 | `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response |
 | `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
 | `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). Images and files are named, not copied |
+| `gen_ai.tool.definitions` | the tools offered to the model: name, description and parameter schema (content capture) |
 
 A provider error sets the span's status to ERROR, with the SDK exception's
 class name first in the message. It also sets `error.type` and records the
@@ -243,8 +246,10 @@ Both wrap an event stream and yield every event through. See
 
 ## Limitations
 
-- There are no OTel metrics or logs exports; usage is available in-process
-  (`UsageTracker`) and on spans.
+- grasp-agents sets up no metrics or logs export; usage is available
+  in-process (`UsageTracker`) and on spans. The OTel GenAI helper behind the
+  spans records model-call metrics (duration, tokens, time to first chunk) to
+  the global `MeterProvider`, so they appear only if the app registers one.
 - Cost is only as current as the installed LiteLLM pricing table.
 
 ## See also
