@@ -75,12 +75,34 @@ backend that reads them shows grasp-agents traces.
 default, `tool` for tools). Agent, workflow and tool spans are named
 `<name>.<entity>[<exec_id>]`.
 
-| Span kind | Identity | Input and output (content capture) |
-|---|---|---|
-| agent | `gen_ai.operation.name = invoke_agent`, `gen_ai.agent.name` | `gen_ai.input.messages`: one user message with the call's arguments as JSON; `gen_ai.output.messages`: one assistant message with the result as JSON |
-| workflow | `gen_ai.operation.name = invoke_workflow`, `gen_ai.agent.name` | as for agent |
-| tool | `gen_ai.operation.name = execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.type = function`, `gen_ai.tool.call.id` | `gen_ai.tool.call.arguments` (the tool input only), `gen_ai.tool.call.result` |
-| task | `grasp.span.kind = task`, `grasp.entity.name` | as for agent |
+| Span kind | Identity |
+|---|---|
+| agent | `gen_ai.operation.name = invoke_agent`, `gen_ai.agent.name` |
+| workflow | `gen_ai.operation.name = invoke_workflow`, `gen_ai.agent.name` |
+| tool | `gen_ai.operation.name = execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.type = function`, `gen_ai.tool.call.id` |
+| task | `grasp.span.kind = task`, `grasp.entity.name` |
+
+With content capture on, step spans also record their input and output:
+
+- **Processor runs** (`processor` spans, whatever their kind):
+  `gen_ai.input.messages` is one user message with the run's input: a
+  `chat_inputs` string as written, else `in_args` or the input packet's
+  payloads (one payload alone, several as a list) as JSON.
+  `gen_ai.output.messages` is one assistant message with the output payloads
+  the same way, or the error message when the run fails. The call's arguments
+  and the run's last event go to `grasp.entity.input` and
+  `grasp.entity.output` as JSON.
+- **Tools:** `gen_ai.tool.call.arguments` (the tool input only) and
+  `gen_ai.tool.call.result`.
+- **Other steps** (`generate`, `force_generate_final_answer`, `runner_run`):
+  one user message with the call's arguments as JSON and one assistant message
+  with the result as JSON.
+
+Processor runs get this through `@traced(read_input=, read_output=)`:
+functions that pick the readable part of the call's arguments and of its
+result (a string is used as is, anything else as JSON). Any traced function
+can pass them; its arguments and result then also go to `grasp.entity.input`
+and `grasp.entity.output`.
 
 Every step span may also carry `grasp.entity.version`,
 `grasp.processor.failed_attempts` (retries of a processor run, with each

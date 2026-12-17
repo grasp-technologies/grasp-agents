@@ -55,6 +55,7 @@ from grasp_agents.types.items import (
     ReasoningItem,
 )
 from grasp_agents.types.llm_events import OutputItemDone, ResponseCompleted
+from grasp_agents.types.packet import Packet
 from grasp_agents.types.response import (
     InputTokensDetails,
     OutputTokensDetails,
@@ -121,9 +122,12 @@ _trace_mod._TRACER_PROVIDER = None  # type: ignore[attr-defined]
 trace.set_tracer_provider(_provider)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _clear_exporter() -> None:
     _exporter.clear()
+
+
+pytestmark = pytest.mark.usefixtures("_clear_exporter")
 
 
 # ========================================================================= #
@@ -1874,3 +1878,104 @@ class TestAbandonedChildStream:
         assert "lesson text" in (span.status.description or "")
         (event,) = _exception_events(span)
         assert "lesson text" in str((event.attributes or {})["exception.message"])
+
+
+# ========================================================================= #
+#  Processor run span messages (the run's input and answer, readable)        #
+# ========================================================================= #
+
+
+def _message_text(span: ReadableSpan, key: str) -> str:
+    (message,) = json.loads(str((span.attributes or {})[key]))
+    (part,) = message["parts"]
+    return part["content"]
+
+
+class TestProcessorRunSpanMessages:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_chat_run_records_the_question_and_the_answer_as_text(
+        self,
+    ) -> None:
+        agent = LLMAgent[str, str, None](
+            name="calculator", llm=MockLLM(responses_queue=[_text_response("5")])
+        )
+        await agent.run("What is 2 + 3?")
+
+        (span,) = _agent_run_spans()
+        attrs = span.attributes or {}
+        assert json.loads(str(attrs["gen_ai.input.messages"])) == [
+            {"role": "user", "parts": [{"type": "text", "content": "What is 2 + 3?"}]}
+        ]
+        assert json.loads(str(attrs["gen_ai.output.messages"])) == [
+            {"role": "assistant", "parts": [{"type": "text", "content": "5"}]}
+        ]
+        call = json.loads(str(attrs["grasp.entity.input"]))
+        assert call["kwargs"]["chat_inputs"] == "What is 2 + 3?"
+        last_event = json.loads(str(attrs["grasp.entity.output"]))
+        assert last_event["type"] == "proc.packet"
+        assert last_event["data"]["payloads"] == ["5"]
+
+    @pytest.mark.parametrize(
+        "run_kwargs",
+        [
+            {"in_args": AddInput(a=1, b=2)},
+            {"in_packet": Packet(sender="user", payloads=[AddInput(a=1, b=2)])},
+        ],
+        ids=["in_args", "in_packet"],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_model_input_recorded_as_json_without_excluded_fields(
+        self, run_kwargs: dict[str, Any]
+    ) -> None:
+        proc = Processor[AddInput, AddInput, None](
+            name="add", tracing_exclude_input_fields={"b"}
+        )
+        await proc.run(**run_kwargs)
+
+        span = _span_by_entity(_exporter.get_finished_spans(), "processor")
+        assert json.loads(_message_text(span, "gen_ai.input.messages")) == {"a": 1}
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_call_arguments_recorded_without_excluded_fields(self) -> None:
+        proc = Processor[AddInput, AddInput, None](
+            name="add", tracing_exclude_input_fields={"b"}
+        )
+        await proc.run(in_args=AddInput(a=1, b=2))
+
+        span = _span_by_entity(_exporter.get_finished_spans(), "processor")
+        call = json.loads(str((span.attributes or {})["grasp.entity.input"]))
+        assert call["kwargs"]["in_args"] == {"a": 1}
+
+    @pytest.mark.parametrize(
+        ("in_args", "expected_answer"),
+        [
+            (AddInput(a=1, b=2), {"a": 1, "b": 2}),
+            (
+                [AddInput(a=1, b=2), AddInput(a=3, b=4)],
+                [{"a": 1, "b": 2}, {"a": 3, "b": 4}],
+            ),
+        ],
+        ids=["one_payload", "several_payloads"],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_model_answer_recorded_as_json(
+        self, in_args: AddInput | list[AddInput], expected_answer: Any
+    ) -> None:
+        proc = Processor[AddInput, AddInput, None](name="add")
+        await proc.run(in_args=in_args)
+
+        span = _span_by_entity(_exporter.get_finished_spans(), "processor")
+        answer = _message_text(span, "gen_ai.output.messages")
+        assert json.loads(answer) == expected_answer
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_failed_run_records_the_last_error_message(self) -> None:
+        proc = _FlakyProcessor("doomed", fail_times=99, max_retries=1)
+        with pytest.raises(ProcRunError):
+            await proc.run(in_args="hi")
+
+        span = _span_by_entity(_exporter.get_finished_spans(), "processor")
+        assert _message_text(span, "gen_ai.output.messages") == "boom 2"
+        last_event = json.loads(str((span.attributes or {})["grasp.entity.output"]))
+        assert last_event["type"] == "proc.error"
+        assert last_event["data"]["error"] == "boom 2"
