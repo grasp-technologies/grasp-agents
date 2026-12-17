@@ -17,6 +17,7 @@ from grasp_agents import grasp_logging
 from grasp_agents.rate_limiting.rate_limiter import RateLimiter, limit_rate
 from grasp_agents.telemetry.decorators import (
     calling_provider_in,
+    record_chat_chunk,
     record_chat_response,
     start_chat_span,
 )
@@ -432,7 +433,13 @@ class CloudLLM(LLM):
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> Response:
-        with self._start_chat_span(input, extra_llm_settings) as invocation:
+        with self._start_chat_span(
+            input,
+            extra_llm_settings,
+            tools=tools,
+            tool_choice=tool_choice,
+            output_schema=output_schema,
+        ) as invocation:
             response = await self._call_provider(
                 invocation,
                 input,
@@ -453,7 +460,13 @@ class CloudLLM(LLM):
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> AsyncIterator[LlmEvent]:
-        with self._start_chat_span(input, extra_llm_settings) as invocation:
+        with self._start_chat_span(
+            input,
+            extra_llm_settings,
+            tools=tools,
+            tool_choice=tool_choice,
+            output_schema=output_schema,
+        ) as invocation:
             async for event in self._call_provider_stream(
                 invocation,
                 input,
@@ -462,16 +475,31 @@ class CloudLLM(LLM):
                 tool_choice=tool_choice,
                 **extra_llm_settings,
             ):
+                record_chat_chunk(invocation)
                 if isinstance(event, (ResponseCompleted, ResponseIncomplete)):
                     record_chat_response(invocation, event.response)
                 yield event  # ruff: ignore[yield-in-context-manager-in-async-generator]
 
     def _start_chat_span(
-        self, input_items: Sequence[InputItem], extra_llm_settings: Mapping[str, Any]
+        self,
+        input_items: Sequence[InputItem],
+        extra_llm_settings: Mapping[str, Any],
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None,
+        tool_choice: ToolChoice | None,
+        output_schema: Any | None,
     ) -> AbstractContextManager[InferenceInvocation | None]:
         settings = {**(self.llm_settings or {}), **extra_llm_settings}
         return start_chat_span(
-            self.model_name, self._resolve_provider_name(), settings, input_items
+            self.model_name,
+            self._resolve_provider_name(),
+            settings,
+            input_items,
+            tools=tools,
+            tool_choice=tool_choice,
+            output_schema=output_schema
+            if self.apply_output_schema_via_provider
+            else None,
         )
 
     async def _call_provider(
