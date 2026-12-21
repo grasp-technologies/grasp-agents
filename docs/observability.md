@@ -85,7 +85,8 @@ default, `tool` for tools). Agent, workflow and tool spans are named
 | task | `grasp.span.kind = task`, `grasp.entity.name` | as for agent |
 
 Every step span may also carry its version (`gen_ai.agent.version` on agent
-spans, `grasp.entity.version` on the others), `grasp.processor.failed_attempts` (retries of a processor run, with each
+spans, `grasp.entity.version` on the others),
+`grasp.processor.failed_attempts` (retries of a processor run, with each
 exception recorded) and `gen_ai.conversation.id` (the session key, see below).
 JSON keeps non-ASCII text as written.
 
