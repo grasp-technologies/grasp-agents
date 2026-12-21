@@ -20,12 +20,14 @@ from typing import TYPE_CHECKING, Any, cast, overload
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
-from opentelemetry.context import (
-    _SUPPRESS_INSTRUMENTATION_KEY,  # ruff: ignore[import-private-name] # pyright: ignore[reportPrivateUsage]
-    Context,
+from opentelemetry.context import Context
+from opentelemetry.instrumentation.utils import (
+    is_instrumentation_enabled,
+    suppress_instrumentation,
 )
 from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # ruff: ignore[import-private-name]
     GEN_AI_AGENT_NAME,
+    GEN_AI_AGENT_VERSION,
     GEN_AI_CONVERSATION_ID,
     GEN_AI_INPUT_MESSAGES,
     GEN_AI_OPERATION_NAME,
@@ -37,6 +39,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # 
     GEN_AI_TOOL_DEFINITIONS,
     GEN_AI_TOOL_NAME,
     GEN_AI_TOOL_TYPE,
+    GEN_AI_WORKFLOW_NAME,
 )
 from opentelemetry.trace.propagation import set_span_in_context
 from opentelemetry.util.genai.handler import TelemetryHandler
@@ -55,10 +58,6 @@ if TYPE_CHECKING:
     from grasp_agents.tools.base import BaseTool, ToolChoice
 
 logger = getLogger(__name__)
-
-# The plain-string twin of the context-api key above, read by older OTel
-# contrib instrumentations (see opentelemetry.instrumentation.utils).
-_SUPPRESS_INSTRUMENTATION_KEY_PLAIN = "suppress_instrumentation"
 
 # ---------------------------------------------------------------------------
 # Span kind values
@@ -170,17 +169,25 @@ def _dump_within_length_limit(messages: list[Any]) -> str:
     limit = _read_attribute_length_limit()
     if limit is None or len(dumped) <= limit:
         return dumped
-    text_fields = list(_iter_shortenable_text_fields(messages))
-    while len(dumped) > limit and text_fields:
-        part, key = max(text_fields, key=lambda field: len(field[0][field[1]]))
-        target = len(part[key]) - (len(dumped) - limit)
-        if target < _MIN_SHORTENED_TEXT_LENGTH:
-            part[key] = _shorten_middle(part[key], _MIN_SHORTENED_TEXT_LENGTH)
-            text_fields.remove((part, key))
-        else:
-            part[key] = _shorten_middle(part[key], target)
-        dumped = json.dumps(messages, ensure_ascii=False)
+    dumped_length = len(dumped)
+    text_fields = sorted(
+        _iter_shortenable_text_fields(messages),
+        key=lambda field: len(field[0][field[1]]),
+        reverse=True,
+    )
+    for part, key in text_fields:
+        if dumped_length <= limit:
+            break
+        text = part[key]
+        target = max(len(text) - (dumped_length - limit), _MIN_SHORTENED_TEXT_LENGTH)
+        part[key] = _shorten_middle(text, target)
+        dumped_length += _measure_json_length(part[key]) - _measure_json_length(text)
+    dumped = json.dumps(messages, ensure_ascii=False)
     return dumped if len(dumped) <= limit else _shorten_middle(dumped, limit)
+
+
+def _measure_json_length(text: str) -> int:
+    return len(json.dumps(text, ensure_ascii=False))
 
 
 def _iter_shortenable_text_fields(
@@ -197,34 +204,10 @@ def _should_send_prompts() -> bool:
     return os.getenv("GRASP_TRACE_CONTENT", "true").lower() == "true"
 
 
-@contextmanager
-def _suppressed_instrumentation() -> Generator[None, None, None]:
-    """
-    Mark downstream auto-instrumentation suppressed for the duration.
-
-    A ``tracing_enabled=False`` component must go fully dark: skipping its own
-    span still leaves provider-SDK auto-instrumentation (any instrumentor the
-    app installs for the openai, anthropic or google-genai SDK) emitting orphan
-    spans for the LLM calls the component makes. Instrumentors check the OTel
-    context keys set here — ``create_key`` appends a uuid, so the context-api
-    key must be the imported object, not a recreation. Mirrors
-    ``opentelemetry.instrumentation.utils.suppress_instrumentation`` without
-    depending on that package.
-    """
-    ctx = otel_context.get_current()
-    for key in (_SUPPRESS_INSTRUMENTATION_KEY, _SUPPRESS_INSTRUMENTATION_KEY_PLAIN):
-        ctx = otel_context.set_value(key, value=True, context=ctx)
-    token = otel_context.attach(ctx)
-    try:
-        yield
-    finally:
-        otel_context.detach(token)
-
-
 def _tracing_enabled(instance: Any | None = None) -> bool:
     # Inside a suppressed region (a disabled ancestor), nested grasp spans go
     # dark too, matching the suppressed provider instrumentation.
-    if otel_context.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+    if not is_instrumentation_enabled():
         return False
     if instance is None:
         return True
@@ -284,10 +267,15 @@ def _set_span_attributes(
             call_id = getattr(kwargs.get("agent_ctx"), "tool_call_id", None)
             if call_id:
                 span.set_attribute(GEN_AI_TOOL_CALL_ID, call_id)
+        elif span_kind == SpanKind.WORKFLOW:
+            span.set_attribute(GEN_AI_WORKFLOW_NAME, name)
         else:
             span.set_attribute(GEN_AI_AGENT_NAME, name)
     if version:
-        span.set_attribute(ATTR_ENTITY_VERSION, version)
+        if span_kind == SpanKind.AGENT:
+            span.set_attribute(GEN_AI_AGENT_VERSION, str(version))
+        else:
+            span.set_attribute(ATTR_ENTITY_VERSION, version)
 
 
 def _apply_caller_span_overrides(span: trace.Span, kwargs: dict[str, Any]) -> None:
@@ -606,7 +594,6 @@ def start_chat_span(
     invocation = _get_telemetry_handler().inference(
         gen_ai.to_standard_provider_name(provider), request_model=model
     )
-    # Current only while calling the provider: see calling_provider_in.
     invocation.suspend()
     try:
         _record_chat_settings(invocation, settings, tool_choice, output_schema)
@@ -692,13 +679,13 @@ def _record_chat_content(
 
 
 @contextmanager
-def calling_provider_in(
+def activate_chat_span(
     invocation: InferenceInvocation | None,
 ) -> Generator[None, None, None]:
     if invocation is None:
         yield
         return
-    with invocation.activate(), _suppressed_instrumentation():
+    with invocation.activate(), suppress_instrumentation():
         yield
 
 
@@ -784,7 +771,7 @@ def _entity_method[F: Callable[..., Any]](
                     exclude_fields = _exclude_fields_from_instance(instance)
 
                     if not _tracing_enabled(instance):
-                        with _suppressed_instrumentation():
+                        with suppress_instrumentation():
                             async for item in fn(*args, **kwargs):
                                 yield item
                         return
@@ -838,7 +825,7 @@ def _entity_method[F: Callable[..., Any]](
                 exclude_fields = _exclude_fields_from_instance(instance)
 
                 if not _tracing_enabled(instance):
-                    with _suppressed_instrumentation():
+                    with suppress_instrumentation():
                         return await fn(*args, **kwargs)
 
                 resolved_kind = _resolve_span_kind(instance, span_kind)
@@ -881,7 +868,7 @@ def _entity_method[F: Callable[..., Any]](
                 exclude_fields = _exclude_fields_from_instance(instance)
 
                 if not _tracing_enabled(instance):
-                    with _suppressed_instrumentation():
+                    with suppress_instrumentation():
                         yield from fn(*args, **kwargs)
                     return
 
@@ -931,7 +918,7 @@ def _entity_method[F: Callable[..., Any]](
             exclude_fields = _exclude_fields_from_instance(instance)
 
             if not _tracing_enabled(instance):
-                with _suppressed_instrumentation():
+                with suppress_instrumentation():
                     return fn(*args, **kwargs)
 
             resolved_kind = _resolve_span_kind(instance, span_kind)

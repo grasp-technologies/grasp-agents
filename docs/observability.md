@@ -22,7 +22,8 @@ consoles render the event stream for people.
 
 ## Tracing
 
-The library depends only on the OpenTelemetry API and SDK. With no
+The library depends on the OpenTelemetry API and SDK, the GenAI helper
+(`opentelemetry-util-genai`) and the instrumentation utilities. With no
 `TracerProvider` configured, every span is a no-op.
 
 ```python
@@ -44,9 +45,10 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
   logs a warning and does nothing when neither is set), creates the provider
   if needed, and adds an OTLP/HTTP exporter wrapped in `PhoenixSpanExporter`
   and `FilteringExporter`.
-  - The exporter sends the header `x-project-name: <project_name>`, which picks
-    the Phoenix project, and `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names
-    another server than the collector's.
+  - The exporter sends the header `x-project-name`, which picks the Phoenix
+    project: the project tracing was set up for (the provider's service name),
+    else `project_name`. It also sends `PHOENIX_API_KEY` unless
+    `PHOENIX_BASE_URL` names another server than the collector's.
   - `PhoenixSpanExporter` adds the OpenInference names Phoenix reads that the
     GenAI conventions lack. On step spans it moves a one-text input or output
     message to `input.value` / `output.value` (`text/plain`), which Phoenix
@@ -78,7 +80,7 @@ default, `tool` for tools). Agent, workflow and tool spans are named
 | Span kind | Identity |
 |---|---|
 | agent | `gen_ai.operation.name = invoke_agent`, `gen_ai.agent.name` |
-| workflow | `gen_ai.operation.name = invoke_workflow`, `gen_ai.agent.name` |
+| workflow | `gen_ai.operation.name = invoke_workflow`, `gen_ai.workflow.name` |
 | tool | `gen_ai.operation.name = execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.type = function`, `gen_ai.tool.call.id` |
 | task | `grasp.span.kind = task`, `grasp.entity.name` |
 
@@ -105,7 +107,8 @@ result (a string is used as is, anything else as JSON). Any traced function
 can pass them; its arguments and result then also go to `grasp.entity.input`
 and `grasp.entity.output`.
 
-Every step span may also carry `grasp.entity.version`,
+Every step span may also carry its version (`gen_ai.agent.version` on agent
+spans, `grasp.entity.version` on the others),
 `grasp.processor.failed_attempts` (retries of a processor run, with each
 exception recorded) and `gen_ai.conversation.id` (the session key, see below).
 JSON keeps non-ASCII text as written.
@@ -119,7 +122,7 @@ messages stay valid JSON within the length limit.
 
 | Attribute | Value |
 |---|---|
-| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, else the configured name, empty when unknown), the requested model |
+| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, `mistral_ai`, `x_ai`, else the configured name, empty when unknown), the requested model |
 | `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.top_k`, `.seed`, `.frequency_penalty`, `.presence_penalty`, `.stop_sequences`, `.reasoning.level` | when set (`stop_sequences` from `stop_sequences` or `stop`; `reasoning.level` from `reasoning_effort` or `reasoning.effort`) |
 | `gen_ai.output.type` | `json` when the call sends an output schema to the provider (`apply_output_schema_via_provider=True`) |
 | `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk` | on streamed calls: `true`, and the seconds until the first event |

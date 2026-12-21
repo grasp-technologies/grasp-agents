@@ -28,9 +28,12 @@ JSON_OUTPUT = "json"
 _STANDARD_PROVIDER_NAMES = {
     "gemini": "gcp.gemini",
     "vertex": "gcp.vertex_ai",
+    "vertex_ai": "gcp.vertex_ai",
     "bedrock": "aws.bedrock",
     "bedrock_mantle": "aws.bedrock",
     "azure": "azure.ai.openai",
+    "mistral": "mistral_ai",
+    "xai": "x_ai",
 }
 
 type Part = dict[str, Any]
