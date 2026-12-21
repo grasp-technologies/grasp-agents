@@ -1,9 +1,15 @@
+import http.server
+import threading
+
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from grasp_agents.telemetry.phoenix import PhoenixSpanExporter
+from grasp_agents.telemetry.phoenix import PhoenixSpanExporter, init_phoenix
+from tests.evals.test_cli import _Collector
 
 _QUESTION = '[{"role": "user", "parts": [{"type": "text", "content": "question"}]}]'
 _ANSWER = '[{"role": "assistant", "parts": [{"type": "text", "content": "answer"}]}]'
@@ -51,12 +57,12 @@ _CONVERSATION = (
         pytest.param(
             {
                 "gen_ai.operation.name": "invoke_workflow",
-                "gen_ai.agent.name": "pipeline",
+                "gen_ai.workflow.name": "pipeline",
                 "gen_ai.input.messages": _CONVERSATION,
             },
             {
                 "gen_ai.operation.name": "invoke_workflow",
-                "gen_ai.agent.name": "pipeline",
+                "gen_ai.workflow.name": "pipeline",
                 "gen_ai.input.messages": _CONVERSATION,
                 "openinference.span.kind": "CHAIN",
             },
@@ -146,3 +152,25 @@ def test_phoenix_exporter_hands_on_spans_in_phoenix_form(
 
     [exported_span] = inner_exporter.get_finished_spans()
     assert dict(exported_span.attributes or {}) == exported_attributes
+
+
+def test_init_phoenix_sends_the_project_tracing_was_set_up_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a project name, the collector receives the provider's project."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    tracer_provider = TracerProvider(
+        resource=Resource.create({SERVICE_NAME: "agents-demo"})
+    )
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: tracer_provider)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Collector)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        init_phoenix(
+            collector_endpoint=f"http://127.0.0.1:{server.server_address[1]}/v1/traces"
+        )
+        tracer_provider.get_tracer("test").start_span("probe").end()
+    finally:
+        server.shutdown()
+
+    assert _Collector.received_headers[-1]["x-project-name"] == "agents-demo"

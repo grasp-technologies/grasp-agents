@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, with_c
 from grasp_agents import grasp_logging
 from grasp_agents.rate_limiting.rate_limiter import RateLimiter, limit_rate
 from grasp_agents.telemetry.decorators import (
-    calling_provider_in,
+    activate_chat_span,
     record_chat_chunk,
     record_chat_response,
     start_chat_span,
@@ -540,7 +540,7 @@ class CloudLLM(LLM):
 
         t0 = time.monotonic()
         try:
-            with calling_provider_in(invocation):
+            with activate_chat_span(invocation):
                 raw = await self._get_api_response(**api_kwargs, **extra_settings)
         except Exception as err:
             self._raise_mapped(err, output_schema=output_schema)
@@ -613,7 +613,7 @@ class CloudLLM(LLM):
 
         t0 = time.monotonic()
         try:
-            with calling_provider_in(invocation):
+            with activate_chat_span(invocation):
                 api_stream = await self._get_api_stream(**api_kwargs, **extra_settings)
         except Exception as err:
             self._raise_mapped(err, output_schema=output_schema)
@@ -627,7 +627,7 @@ class CloudLLM(LLM):
         stream_error: LlmErrorEvent | None = None
         while True:
             try:
-                with calling_provider_in(invocation):
+                with activate_chat_span(invocation):
                     event = await anext(event_stream)
             except StopAsyncIteration:
                 break

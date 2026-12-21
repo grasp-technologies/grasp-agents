@@ -19,7 +19,7 @@ from opentelemetry.util.types import AttributeValue
 from . import gen_ai
 from .decorators import ATTR_LLM_SETTINGS, ATTR_SPAN_KIND
 from .exporters import CLOUD_PROVIDERS_NAMES, FilteringExporter
-from .setup import init_tracing
+from .setup import init_tracing, read_project_name
 
 logger = getLogger(__name__)
 
@@ -176,7 +176,7 @@ def init_phoenix(
 
     headers = {
         **(_phoenix_auth(collector_endpoint) or {}),
-        "x-project-name": project_name,
+        "x-project-name": read_project_name(tracer_provider) or project_name,
     }
     exporter = FilteringExporter(
         # The plain OTLP exporter: Phoenix's own adds the API key whatever

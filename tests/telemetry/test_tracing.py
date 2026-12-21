@@ -14,8 +14,8 @@ from unittest.mock import patch
 import pytest
 from openai.types.responses.response import IncompleteDetails
 from openai.types.shared import Reasoning
-from opentelemetry import context as otel_context
 from opentelemetry import trace
+from opentelemetry.instrumentation.utils import is_instrumentation_enabled
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import (
     SimpleSpanProcessor,
@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.export import (
 from pydantic import BaseModel
 
 from grasp_agents.agent.llm_agent import LLMAgent
+from grasp_agents.llm_providers.litellm.lite_llm import LiteLLM
 from grasp_agents.processors.processor import Processor
 from grasp_agents.session_context import SessionContext
 from grasp_agents.telemetry import (
@@ -35,7 +36,6 @@ from grasp_agents.telemetry import (
     traced,
 )
 from grasp_agents.telemetry.decorators import (
-    _SUPPRESS_INSTRUMENTATION_KEY,
     ATTR_ENTITY_NAME,
     ATTR_FAILED_ATTEMPTS,
     ATTR_SPAN_KIND,
@@ -296,7 +296,7 @@ class TestSpanKindResolution:
             name = "planner"
             tracing_enabled = True
 
-            @traced(name="run")
+            @traced(name="run", version=3)
             async def run(self) -> str:
                 return "done"
 
@@ -305,6 +305,8 @@ class TestSpanKindResolution:
         attrs = _exporter.get_finished_spans()[0].attributes or {}
         assert attrs["gen_ai.operation.name"] == "invoke_agent"
         assert attrs["gen_ai.agent.name"] == "planner"
+        assert attrs["gen_ai.agent.version"] == "3"
+        assert "grasp.entity.version" not in attrs
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_falls_back_to_decorator_default(self) -> None:
@@ -314,7 +316,7 @@ class TestSpanKindResolution:
             name = "proc"
             tracing_enabled = True
 
-            @traced(name="do_work", span_kind=SpanKind.WORKFLOW)
+            @traced(name="do_work", version=3, span_kind=SpanKind.WORKFLOW)
             async def do_work(self) -> str:
                 return "ok"
 
@@ -322,7 +324,9 @@ class TestSpanKindResolution:
 
         attrs = _exporter.get_finished_spans()[0].attributes or {}
         assert attrs["gen_ai.operation.name"] == "invoke_workflow"
-        assert attrs["gen_ai.agent.name"] == "proc"
+        assert attrs["gen_ai.workflow.name"] == "proc"
+        assert "gen_ai.agent.name" not in attrs
+        assert attrs["grasp.entity.version"] == 3
 
     def test_resolve_span_kind_helper(self) -> None:
         class WithKind:
@@ -371,7 +375,7 @@ class TestTracingOptOut:
 
 def _suppression_active() -> bool:
     """The switch OpenInference / OTel-contrib instrumentors check."""
-    return bool(otel_context.get_value(_SUPPRESS_INSTRUMENTATION_KEY))
+    return not is_instrumentation_enabled()
 
 
 class TestDisabledInstrumentationSuppression:
@@ -856,6 +860,22 @@ class TestChatSpan:
         (span,) = _chat_spans()
         assert (span.attributes or {})["gen_ai.provider.name"] == provider_name
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_litellm_provider_names_use_the_standard_values(self) -> None:
+        for model_name in (
+            "vertex_ai/gemini-2.5-flash",
+            "mistral/mistral-small-latest",
+            "xai/grok-3-mini",
+        ):
+            await LiteLLM(model_name=model_name, mock_response="4").generate_response(
+                _USER_INPUT
+            )
+
+        provider_names = [
+            (span.attributes or {})["gen_ai.provider.name"] for span in _chat_spans()
+        ]
+        assert provider_names == ["gcp.vertex_ai", "mistral_ai", "x_ai"]
+
     @pytest.mark.parametrize(
         ("served", "finish_reasons"),
         [
@@ -995,6 +1015,25 @@ class TestChatSpan:
         assert contents[0].startswith("HEAD")
         assert contents[0].endswith("TAIL")
         assert contents[1] == "Short follow-up."
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_every_message_too_long_to_fit_is_shortened(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Ten 1000-character messages fit 3000 characters only if each is cut."""
+        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "3000")
+        long_text = "HEAD" + "x" * 992 + "TAIL"
+
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            [InputMessageItem.from_text(long_text) for _ in range(10)]
+        )
+
+        (span,) = _chat_spans()
+        recorded = str((span.attributes or {})["gen_ai.input.messages"])
+        assert len(recorded) <= 3000
+        contents = [m["parts"][0]["content"] for m in json.loads(recorded)]
+        assert len(contents) == 10
+        assert all(len(content) < len(long_text) for content in contents)
 
     @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
     @pytest.mark.asyncio(loop_scope="function")
