@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.export import (
 from pydantic import BaseModel
 
 from grasp_agents.agent.llm_agent import LLMAgent
+from grasp_agents.durability import InMemoryCheckpointStore
 from grasp_agents.processors.processor import Processor
 from grasp_agents.session_context import SessionContext
 from grasp_agents.telemetry import (
@@ -1885,7 +1886,7 @@ class TestAbandonedChildStream:
 # ========================================================================= #
 
 
-def _message_text(span: ReadableSpan, key: str) -> str:
+def _read_message_text(span: ReadableSpan, key: str) -> str:
     (message,) = json.loads(str((span.attributes or {})[key]))
     (part,) = message["parts"]
     return part["content"]
@@ -1915,6 +1916,25 @@ class TestProcessorRunSpanMessages:
         assert last_event["type"] == "proc.packet"
         assert last_event["data"]["payloads"] == ["5"]
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_run_without_input_records_no_input_messages(self) -> None:
+        with SessionContext[None](
+            session_key="resumed", checkpoint_store=InMemoryCheckpointStore()
+        ):
+            agent = LLMAgent[str, str, None](
+                name="chat",
+                llm=MockLLM(
+                    responses_queue=[_text_response("a1"), _text_response("a2")]
+                ),
+            )
+            await agent.run("hi")
+            await agent.run()
+
+        resumed_run = _agent_run_spans()[-1]
+        attrs = resumed_run.attributes or {}
+        assert "gen_ai.input.messages" not in attrs
+        assert "grasp.entity.input" in attrs
+
     @pytest.mark.parametrize(
         "run_kwargs",
         [
@@ -1924,7 +1944,7 @@ class TestProcessorRunSpanMessages:
         ids=["in_args", "in_packet"],
     )
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_model_input_recorded_as_json_without_excluded_fields(
+    async def test_typed_input_recorded_as_json_without_excluded_fields(
         self, run_kwargs: dict[str, Any]
     ) -> None:
         proc = Processor[AddInput, AddInput, None](
@@ -1933,7 +1953,7 @@ class TestProcessorRunSpanMessages:
         await proc.run(**run_kwargs)
 
         span = _span_by_entity(_exporter.get_finished_spans(), "processor")
-        assert json.loads(_message_text(span, "gen_ai.input.messages")) == {"a": 1}
+        assert json.loads(_read_message_text(span, "gen_ai.input.messages")) == {"a": 1}
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_call_arguments_recorded_without_excluded_fields(self) -> None:
@@ -1958,14 +1978,14 @@ class TestProcessorRunSpanMessages:
         ids=["one_payload", "several_payloads"],
     )
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_model_answer_recorded_as_json(
+    async def test_typed_answer_recorded_as_json(
         self, in_args: AddInput | list[AddInput], expected_answer: Any
     ) -> None:
         proc = Processor[AddInput, AddInput, None](name="add")
         await proc.run(in_args=in_args)
 
         span = _span_by_entity(_exporter.get_finished_spans(), "processor")
-        answer = _message_text(span, "gen_ai.output.messages")
+        answer = _read_message_text(span, "gen_ai.output.messages")
         assert json.loads(answer) == expected_answer
 
     @pytest.mark.asyncio(loop_scope="function")
@@ -1975,7 +1995,7 @@ class TestProcessorRunSpanMessages:
             await proc.run(in_args="hi")
 
         span = _span_by_entity(_exporter.get_finished_spans(), "processor")
-        assert _message_text(span, "gen_ai.output.messages") == "boom 2"
+        assert _read_message_text(span, "gen_ai.output.messages") == "boom 2"
         last_event = json.loads(str((span.attributes or {})["grasp.entity.output"]))
         assert last_event["type"] == "proc.error"
         assert last_event["data"]["error"] == "boom 2"

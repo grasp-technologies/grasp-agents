@@ -87,7 +87,8 @@ With content capture on, step spans also record their input and output:
 - **Processor runs** (`processor` spans, whatever their kind):
   `gen_ai.input.messages` is one user message with the run's input: a
   `chat_inputs` string as written, else `in_args` or the input packet's
-  payloads (one payload alone, several as a list) as JSON.
+  payloads (one payload alone, several as a list) as JSON. A run with no
+  input, such as one resumed from a checkpoint, records none.
   `gen_ai.output.messages` is one assistant message with the output payloads
   the same way, or the error message when the run fails. The call's arguments
   and the run's last event go to `grasp.entity.input` and

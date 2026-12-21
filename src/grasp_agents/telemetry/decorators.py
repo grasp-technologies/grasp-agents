@@ -533,7 +533,10 @@ def _handle_span_input(
                 text = call
             else:
                 span.set_attribute(ATTR_ENTITY_INPUT, _truncate_if_needed(call))
-                text = _to_text(read_input(*args, **kwargs), exclude_fields)
+                run_input = read_input(*args, **kwargs)
+                if run_input is None:
+                    return
+                text = _to_text(run_input, exclude_fields)
             span.set_attribute(
                 GEN_AI_INPUT_MESSAGES,
                 _dump_within_length_limit(gen_ai.to_text_messages("user", text)),
