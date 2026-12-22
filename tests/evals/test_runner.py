@@ -35,6 +35,7 @@ from grasp_agents.evals import (
     scorer,
 )
 from grasp_agents.evals._util import utc_now
+from grasp_agents.telemetry.phoenix import init_phoenix
 
 type Ctx = ScoreContext[int, int, int]
 
@@ -1013,14 +1014,33 @@ def test_tracing_set_up_without_a_project_is_refused(
 ) -> None:
     from grasp_agents.evals import tracing
 
-    monkeypatch.setattr(tracing.trace, "get_tracer_provider", TracerProvider)
+    provider = TracerProvider(resource=Resource({"service.name": "checkout-api"}))
+    monkeypatch.setattr(tracing.trace, "get_tracer_provider", lambda: provider)
     with pytest.raises(ValueError, match="without a Phoenix project"):
         tracing.start_tracing("evals")
 
 
-def test_trace_project_is_the_service_name(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("resource_attributes", "attached_project"),
+    [
+        pytest.param(
+            {"openinference.project.name": "evals"}, None, id="resource_attribute"
+        ),
+        pytest.param({"service.name": "checkout-api"}, "evals", id="init_phoenix"),
+    ],
+)
+def test_trace_project_is_the_project_spans_go_to(
+    monkeypatch: pytest.MonkeyPatch,
+    resource_attributes: dict[str, str],
+    attached_project: str | None,
+) -> None:
     from grasp_agents.evals import tracing
 
-    provider = TracerProvider(resource=Resource.create({"service.name": "evals"}))
+    provider = TracerProvider(resource=Resource(resource_attributes))
     monkeypatch.setattr(tracing.trace, "get_tracer_provider", lambda: provider)
+    if attached_project is not None:
+        init_phoenix(
+            project_name=attached_project,
+            collector_endpoint="http://127.0.0.1:6006/v1/traces",
+        )
     assert tracing.trace_project() == "evals"

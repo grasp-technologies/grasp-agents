@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, with_c
 
 from grasp_agents import grasp_logging
 from grasp_agents.rate_limiting.rate_limiter import RateLimiter, limit_rate
-from grasp_agents.telemetry.decorators import (
+from grasp_agents.telemetry.chat_span import (
     activate_chat_span,
     record_chat_chunk,
     record_chat_response,

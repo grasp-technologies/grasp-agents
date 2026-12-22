@@ -3,13 +3,16 @@ import threading
 
 import pytest
 from opentelemetry import trace
-from opentelemetry.sdk.resources import SERVICE_NAME, Resource
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+)
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from grasp_agents.telemetry.phoenix import PhoenixSpanExporter, init_phoenix
-from tests.evals.test_cli import _Collector
+from tests._helpers import TraceCollector
 
 _QUESTION = '[{"role": "user", "parts": [{"type": "text", "content": "question"}]}]'
 _ANSWER = '[{"role": "assistant", "parts": [{"type": "text", "content": "answer"}]}]'
@@ -143,7 +146,7 @@ def test_phoenix_exporter_hands_on_spans_in_phoenix_form(
     inner_exporter = InMemorySpanExporter()
     tracer_provider = TracerProvider()
     tracer_provider.add_span_processor(
-        SimpleSpanProcessor(PhoenixSpanExporter(inner_exporter))
+        SimpleSpanProcessor(PhoenixSpanExporter(inner_exporter, "agents-demo"))
     )
 
     tracer_provider.get_tracer("test").start_span(
@@ -154,23 +157,53 @@ def test_phoenix_exporter_hands_on_spans_in_phoenix_form(
     assert dict(exported_span.attributes or {}) == exported_attributes
 
 
-def test_init_phoenix_sends_the_project_tracing_was_set_up_for(
+@pytest.mark.parametrize(
+    ("resource_attributes", "project_name", "exported_project"),
+    [
+        pytest.param(
+            {
+                "service.name": "checkout-api",
+                "openinference.project.name": "checkout-agents",
+            },
+            "evals",
+            "checkout-agents",
+            id="resource_attribute",
+        ),
+        pytest.param(
+            {"service.name": "checkout-api"}, "evals", "evals", id="project_name"
+        ),
+        pytest.param(
+            {"service.name": "checkout-api"}, None, "checkout-api", id="service_name"
+        ),
+    ],
+)
+def test_init_phoenix_names_the_project_on_the_exported_spans(
     monkeypatch: pytest.MonkeyPatch,
+    resource_attributes: dict[str, str],
+    project_name: str | None,
+    exported_project: str,
 ) -> None:
-    """Without a project name, the collector receives the provider's project."""
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    tracer_provider = TracerProvider(
-        resource=Resource.create({SERVICE_NAME: "agents-demo"})
-    )
+    tracer_provider = TracerProvider(resource=Resource(resource_attributes))
     monkeypatch.setattr(trace, "get_tracer_provider", lambda: tracer_provider)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Collector)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TraceCollector)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         init_phoenix(
-            collector_endpoint=f"http://127.0.0.1:{server.server_address[1]}/v1/traces"
+            project_name=project_name,
+            collector_endpoint=f"http://127.0.0.1:{server.server_address[1]}/v1/traces",
         )
         tracer_provider.get_tracer("test").start_span("probe").end()
     finally:
         server.shutdown()
 
-    assert _Collector.received_headers[-1]["x-project-name"] == "agents-demo"
+    export = ExportTraceServiceRequest.FromString(TraceCollector.received_bodies[-1])
+    [resource_spans] = export.resource_spans
+    exported_attributes = {
+        attribute.key: attribute.value.string_value
+        for attribute in resource_spans.resource.attributes
+    }
+    assert exported_attributes == {
+        **resource_attributes,
+        "openinference.project.name": exported_project,
+    }

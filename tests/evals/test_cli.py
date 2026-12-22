@@ -7,9 +7,7 @@ import sys
 import textwrap
 import threading
 import time
-from email.message import Message
 from pathlib import Path
-from typing import Any, ClassVar
 
 import pytest
 
@@ -22,6 +20,7 @@ from grasp_agents.evals import (
     evaluate,
 )
 from grasp_agents.evals.cli import main
+from tests._helpers import TraceCollector
 
 _MODULE = """
 from grasp_agents.evals import (
@@ -679,23 +678,8 @@ def test_runs_carry_links_and_notes(
     assert main(["--root", root, "annotate", base["id"], "--remove-link", "x"]) == 2
 
 
-class _Collector(http.server.BaseHTTPRequestHandler):
-    received: ClassVar[list[str]] = []
-    received_headers: ClassVar[list[Message]] = []
-
-    def do_POST(self) -> None:
-        self.rfile.read(int(self.headers.get("content-length") or 0))
-        self.received.append(self.path)
-        self.received_headers.append(self.headers)
-        self.send_response(200)
-        self.end_headers()
-
-    def log_message(self, format: str, *args: Any) -> None:
-        return
-
-
 def test_run_trace_gives_every_trial_a_trace_id(tmp_path: Path, module: Path) -> None:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Collector)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TraceCollector)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     endpoint = f"http://127.0.0.1:{server.server_address[1]}/v1/traces"
     root = tmp_path / "evals"
@@ -722,8 +706,8 @@ def test_run_trace_gives_every_trial_a_trace_id(tmp_path: Path, module: Path) ->
     run = store.load(store.resolve("latest"))
     assert run.trace_project == "evals-test"
     assert all(t.trace_id for t in run.trials)
-    assert _Collector.received
-    assert all(path == "/v1/traces" for path in _Collector.received)
+    assert TraceCollector.received
+    assert all(path == "/v1/traces" for path in TraceCollector.received)
 
 
 def test_pushing_an_untraced_run_says_so(

@@ -1,8 +1,8 @@
 """
 Telemetry setup helpers.
 
-Provides TracerProvider initialization, LLM auto-instrumentation,
-and convenience functions for common OTel exporters.
+Provides TracerProvider initialization and convenience functions for common
+OTel exporters.
 """
 
 import threading
@@ -25,7 +25,6 @@ from .decorators import stamp_session_attributes
 logger = getLogger(__name__)
 
 _init_lock = threading.Lock()
-_SDK_DEFAULT_SERVICE_NAME = "unknown_service"
 
 
 class SessionSpanProcessor(SpanProcessor):
@@ -66,11 +65,6 @@ def init_tracing(project_name: str = "grasp-agents") -> TracerProvider:
         trace.set_tracer_provider(provider)
         logger.info("Initialized TracerProvider for %s", project_name)
         return provider
-
-
-def read_project_name(provider: TracerProvider) -> str | None:
-    name = str(provider.resource.attributes.get(SERVICE_NAME) or "")
-    return None if not name or name.startswith(_SDK_DEFAULT_SERVICE_NAME) else name
 
 
 def add_exporter(

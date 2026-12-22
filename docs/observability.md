@@ -40,15 +40,18 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
   `SpanExporter`. `add_otlp_http_exporter(endpoint=, headers=)` does so for
   OTLP/HTTP; it needs `opentelemetry-exporter-otlp-proto-http`, which is not a
   dependency.
-- `init_phoenix(batch=False, project_name=..., collector_endpoint=None)` sends
+- `init_phoenix(batch=False, project_name=None, collector_endpoint=None)` sends
   spans to `collector_endpoint`, else `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` (it
   logs a warning and does nothing when neither is set), creates the provider
   if needed, and adds an OTLP/HTTP exporter wrapped in `PhoenixSpanExporter`
   and `FilteringExporter`.
-  - The exporter sends the header `x-project-name`, which picks the Phoenix
-    project: the project tracing was set up for (the provider's service name),
-    else `project_name`. It also sends `PHOENIX_API_KEY` unless
-    `PHOENIX_BASE_URL` names another server than the collector's.
+  - Spans go to the Phoenix project your provider names in its
+    `openinference.project.name` resource attribute, else to `project_name`,
+    else to the project named after the provider's service name.
+  - The exporter sends `PHOENIX_API_KEY` unless `PHOENIX_BASE_URL` names another
+    server than the collector's.
+  - Use Phoenix 21.1 or later: older servers do not count
+    `gen_ai.usage.cache_write.input_tokens`.
   - `PhoenixSpanExporter` adds the OpenInference names Phoenix reads that the
     GenAI conventions lack. On step spans it moves a one-text input or output
     message to `input.value` / `output.value` (`text/plain`), which Phoenix
@@ -57,9 +60,9 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
     spans `CHAIN`. On `chat` spans it moves `grasp.llm.settings` to
     `llm.invocation_parameters`; Phoenix converts the `gen_ai.*` names itself.
   - The filter drops cloud metadata requests.
-  - It installs no provider SDK instrumentors: grasp-agents writes a `chat`
-    span for every model call it makes. An app that also calls a provider SDK
-    directly can install an instrumentor for it; inside a `chat` span it is
+  - It installs no provider SDK instrumentors: grasp-agents writes the `chat`
+    spans itself (see **Model calls** below). An app that also calls a provider
+    SDK directly can install an instrumentor for it; inside a `chat` span it is
     suppressed.
   - Calling it twice on one provider is a no-op.
 
@@ -120,13 +123,18 @@ JSON keeps non-ASCII text as written.
 writes the messages itself under `GRASP_TRACE_CONTENT`, so long and non-ASCII
 messages stay valid JSON within the length limit.
 
+`CloudLLM`, the base of every provider class, writes the span, because it makes
+the provider call. An `LLM` that only passes calls on, such as `FallbackLLM`,
+writes none, so a call that falls back shows one span per model tried. The span
+includes the time a call waits for the LLM's `rate_limiter`.
+
 | Attribute | Value |
 |---|---|
 | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` | `chat`, the provider serving the model (`openai`, `anthropic`, `gcp.gemini`, `gcp.vertex_ai`, `aws.bedrock`, `azure.ai.openai`, `mistral_ai`, `x_ai`, else the configured name, empty when unknown), the requested model |
 | `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.top_k`, `.seed`, `.frequency_penalty`, `.presence_penalty`, `.stop_sequences`, `.reasoning.level` | when set (`stop_sequences` from `stop_sequences` or `stop`; `reasoning.level` from `reasoning_effort` or `reasoning.effort`) |
 | `gen_ai.output.type` | `json` when the call sends an output schema to the provider (`apply_output_schema_via_provider=True`) |
 | `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk` | on streamed calls: `true`, and the seconds until the first event |
-| `grasp.llm.settings` | every request setting as JSON, plus `tool_choice` and, when sent to the provider, the output schema's JSON schema; `extra_headers` is left out. Recorded even when `GRASP_TRACE_CONTENT` is `false` |
+| `grasp.llm.settings` | the request's sampling, length, reasoning, output format, caching and service settings as JSON, plus `tool_choice` and, when sent to the provider, the output schema's JSON schema. Settings that can carry credentials, a person's identity or free text (`extra_headers`, `extra_body`, `metadata`, `user`, ...) and settings grasp-agents does not know are left out. Recorded even when `GRASP_TRACE_CONTENT` is `false` |
 | `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response |
 | `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
 | `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). Images and files are named, not copied |
@@ -136,7 +144,7 @@ A provider error sets the span's status to ERROR, with the SDK exception's
 class name first in the message. It also sets `error.type` and records the
 exception as a span event. Only the provider SDK call runs with the span
 current, so spans a caller opens while consuming a stream are not its children.
-Provider SDK instrumentation is suppressed during the call.
+Provider SDK and HTTP client instrumentation is suppressed during the call.
 
 Pass `span_name=` / `span_attributes=` to `run` / `run_stream`, or call
 `set_run_span_attributes(**attrs)` mid-run (see [Hooks](hooks.md#run-spans)).
@@ -163,7 +171,7 @@ settings cascade to children.
 |---|---|
 | `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` | Phoenix collector URL for `init_phoenix` |
 | `GRASP_TRACE_CONTENT` | `false` stops recording inputs, outputs and messages on spans; default `true` |
-| `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` | fit recorded content within this many characters: messages lose the middle of their longest texts and stay valid JSON; other values keep their head and tail |
+| `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` | fit recorded content within this many characters: messages and tool definitions stay valid JSON, losing the middle of their longest texts, then whole items from the middle of the list (`…[N omitted]…` stands in their place); other values keep their head and tail |
 | `GRASP_SESSION_ID_ATTRIBUTES` | span attribute keys for the session id |
 
 ## Logging

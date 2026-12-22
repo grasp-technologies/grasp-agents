@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
@@ -115,6 +115,17 @@ def to_output_messages(response: Response) -> list[Message]:
 
 def to_text_messages(role: str, text: str) -> list[Message]:
     return [{"role": role, "parts": [{"type": "text", "content": text}]}]
+
+
+def build_omission_marker(omitted_items: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    text = f"…[{len(omitted_items)} omitted]…"
+    match omitted_items[0]:
+        case {"role": str() as role}:
+            return to_text_messages(role, text)[0]
+        case {"type": "function"}:
+            return {"type": "function", "name": text}
+        case _:
+            return {"type": "text", "content": text}
 
 
 def _read_role(item: InputItem | OutputItem) -> str:

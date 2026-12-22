@@ -11,12 +11,12 @@ import inspect
 import json
 import os
 import re
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
-from functools import cache, wraps
+from functools import wraps
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, cast, overload
+from typing import Any, cast, overload
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -32,30 +32,17 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # 
     GEN_AI_INPUT_MESSAGES,
     GEN_AI_OPERATION_NAME,
     GEN_AI_OUTPUT_MESSAGES,
-    GEN_AI_SYSTEM_INSTRUCTIONS,
     GEN_AI_TOOL_CALL_ARGUMENTS,
     GEN_AI_TOOL_CALL_ID,
     GEN_AI_TOOL_CALL_RESULT,
-    GEN_AI_TOOL_DEFINITIONS,
     GEN_AI_TOOL_NAME,
     GEN_AI_TOOL_TYPE,
     GEN_AI_WORKFLOW_NAME,
 )
 from opentelemetry.trace.propagation import set_span_in_context
-from opentelemetry.util.genai.handler import TelemetryHandler
-from opentelemetry.util.genai.invocation import InferenceInvocation
-from opentelemetry.util.genai.types import Error
-from opentelemetry.util.genai.utils import fq_exception_type
-from pydantic import BaseModel, TypeAdapter
-from pydantic_core import to_jsonable_python
-
-from grasp_agents.types.items import InputItem
-from grasp_agents.types.response import Response
+from pydantic import BaseModel
 
 from . import gen_ai
-
-if TYPE_CHECKING:
-    from grasp_agents.tools.base import BaseTool, ToolChoice
 
 logger = getLogger(__name__)
 
@@ -85,15 +72,14 @@ ATTR_FAILED_ATTEMPTS = "grasp.processor.failed_attempts"
 ATTR_LLM_SETTINGS = "grasp.llm.settings"
 
 _OPERATION_BY_KIND = {
-    "agent": gen_ai.INVOKE_AGENT,
-    "workflow": gen_ai.INVOKE_WORKFLOW,
-    "tool": gen_ai.EXECUTE_TOOL,
+    SpanKind.AGENT: gen_ai.INVOKE_AGENT,
+    SpanKind.WORKFLOW: gen_ai.INVOKE_WORKFLOW,
+    SpanKind.TOOL: gen_ai.EXECUTE_TOOL,
 }
-_TOOL_FRAMEWORK_KWARGS = frozenset(
-    {"ctx", "exec_id", "progress_callback", "path", "agent_ctx"}
-)
+_TOOL_FRAMEWORK_KWARGS = frozenset({"ctx", "exec_id", "progress_callback", "agent_ctx"})
 _SHORTENABLE_TEXT_KEYS = ("content", "arguments", "response")
 _MIN_SHORTENED_TEXT_LENGTH = 200
+_MAX_OMISSION_MARKER_LENGTH = 100
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -139,7 +125,7 @@ def _read_attribute_length_limit() -> int | None:
     return limit if limit > 0 else None
 
 
-def _truncate_if_needed(json_str: str) -> str:
+def truncate_if_needed(json_str: str) -> str:
     limit = _read_attribute_length_limit()
     return json_str if limit is None else _shorten_middle(json_str, limit)
 
@@ -164,43 +150,63 @@ def _shorten_middle(text: str, limit: int) -> str:
     return (text[:head] + marker + text[len(text) - tail :])[:limit]
 
 
-def _dump_within_length_limit(messages: list[Any]) -> str:
-    dumped = json.dumps(messages, ensure_ascii=False)
+def dump_within_length_limit(items: list[dict[str, Any]]) -> str:
+    dumped = json.dumps(items, ensure_ascii=False)
     limit = _read_attribute_length_limit()
     if limit is None or len(dumped) <= limit:
         return dumped
-    dumped_length = len(dumped)
+    _shorten_longest_texts(items, len(dumped) - limit)
+    dumped = json.dumps(items, ensure_ascii=False)
+    if len(dumped) <= limit:
+        return dumped
+    return json.dumps(_omit_middle_items(items, limit), ensure_ascii=False)
+
+
+def _shorten_longest_texts(items: list[dict[str, Any]], excess_length: int) -> None:
     text_fields = sorted(
-        _iter_shortenable_text_fields(messages),
+        _iter_shortenable_text_fields(items),
         key=lambda field: len(field[0][field[1]]),
         reverse=True,
     )
     for part, key in text_fields:
-        if dumped_length <= limit:
-            break
+        if excess_length <= 0:
+            return
         text = part[key]
-        target = max(len(text) - (dumped_length - limit), _MIN_SHORTENED_TEXT_LENGTH)
+        target = max(len(text) - excess_length, _MIN_SHORTENED_TEXT_LENGTH)
         part[key] = _shorten_middle(text, target)
-        dumped_length += _measure_json_length(part[key]) - _measure_json_length(text)
-    dumped = json.dumps(messages, ensure_ascii=False)
-    return dumped if len(dumped) <= limit else _shorten_middle(dumped, limit)
+        excess_length -= _measure_json_length(text) - _measure_json_length(part[key])
 
 
-def _measure_json_length(text: str) -> int:
-    return len(json.dumps(text, ensure_ascii=False))
+def _omit_middle_items(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    item_lengths = [_measure_json_length(item) + len(", ") for item in items]
+    excess_length = sum(item_lengths) + _MAX_OMISSION_MARKER_LENGTH - limit
+    start = end = len(items) // 2
+    while excess_length > 0 and end - start < len(items):
+        if start > len(items) - end:
+            start -= 1
+            excess_length -= item_lengths[start]
+        else:
+            excess_length -= item_lengths[end]
+            end += 1
+    marker = gen_ai.build_omission_marker(items[start:end])
+    return [*items[:start], marker, *items[end:]]
+
+
+def _measure_json_length(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False))
 
 
 def _iter_shortenable_text_fields(
-    messages: Sequence[Any],
+    items: Sequence[dict[str, Any]],
 ) -> Iterator[tuple[dict[str, Any], str]]:
-    for message in messages:
-        for part in message.get("parts", [message]):
+    for item in items:
+        for part in item.get("parts", [item]):
             for key in _SHORTENABLE_TEXT_KEYS:
                 if isinstance(part.get(key), str):
                     yield part, key
 
 
-def _should_send_prompts() -> bool:
+def should_send_prompts() -> bool:
     return os.getenv("GRASP_TRACE_CONTENT", "true").lower() == "true"
 
 
@@ -254,7 +260,7 @@ def _set_span_attributes(
     instance: Any | None,
     kwargs: dict[str, Any],
 ) -> None:
-    operation = _OPERATION_BY_KIND.get(span_kind.value)
+    operation = _OPERATION_BY_KIND.get(span_kind)
     if operation is None:
         span.set_attribute(ATTR_SPAN_KIND, span_kind.value)
         span.set_attribute(ATTR_ENTITY_NAME, entity_name)
@@ -507,27 +513,27 @@ def _handle_span_input(
     exclude_fields: set[str] | None,
     read_input: Callable[..., Any] | None,
 ) -> None:
-    if not span.is_recording() or not _should_send_prompts():
+    if not span.is_recording() or not should_send_prompts():
         return
     try:
         if span_kind == SpanKind.TOOL:
             arguments = _dump_json(_read_tool_input(args, kwargs), exclude_fields)
             span.set_attribute(
-                GEN_AI_TOOL_CALL_ARGUMENTS, _truncate_if_needed(arguments)
+                GEN_AI_TOOL_CALL_ARGUMENTS, truncate_if_needed(arguments)
             )
         else:
             call = _dump_json({"args": list(args), "kwargs": kwargs}, exclude_fields)
             if read_input is None:
                 text = call
             else:
-                span.set_attribute(ATTR_ENTITY_INPUT, _truncate_if_needed(call))
+                span.set_attribute(ATTR_ENTITY_INPUT, truncate_if_needed(call))
                 run_input = read_input(*args, **kwargs)
                 if run_input is None:
                     return
                 text = _to_text(run_input, exclude_fields)
             span.set_attribute(
                 GEN_AI_INPUT_MESSAGES,
-                _dump_within_length_limit(gen_ai.to_text_messages("user", text)),
+                dump_within_length_limit(gen_ai.to_text_messages("user", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
@@ -542,183 +548,29 @@ def _handle_span_output(
     res: Any,
     read_output: Callable[[Any], Any] | None,
 ) -> None:
-    if not span.is_recording() or not _should_send_prompts():
+    if not span.is_recording() or not should_send_prompts():
         return
     try:
         if span_kind == SpanKind.TOOL:
             span.set_attribute(
-                GEN_AI_TOOL_CALL_RESULT, _truncate_if_needed(_dump_json(res))
+                GEN_AI_TOOL_CALL_RESULT, truncate_if_needed(_dump_json(res))
             )
         else:
             result = _dump_json(res)
             if read_output is None:
                 text = result
             else:
-                span.set_attribute(ATTR_ENTITY_OUTPUT, _truncate_if_needed(result))
+                span.set_attribute(ATTR_ENTITY_OUTPUT, truncate_if_needed(result))
                 text = _to_text(read_output(res))
             span.set_attribute(
                 GEN_AI_OUTPUT_MESSAGES,
-                _dump_within_length_limit(gen_ai.to_text_messages("assistant", text)),
+                dump_within_length_limit(gen_ai.to_text_messages("assistant", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
         # raises ValueError on circular refs and RecursionError on deeply
         # nested payloads; _to_plain can raise either too.
         span.record_exception(e)
-
-
-# ---------------------------------------------------------------------------
-# Model-call spans
-# ---------------------------------------------------------------------------
-
-
-@cache
-def _get_telemetry_handler() -> TelemetryHandler:
-    return TelemetryHandler(instrumentation_scope_name=TRACER_NAME)
-
-
-@contextmanager
-def start_chat_span(
-    model: str,
-    provider: str | None,
-    settings: Mapping[str, Any],
-    input_items: Sequence[InputItem],
-    *,
-    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
-    tool_choice: "ToolChoice | None",
-    output_schema: Any | None,
-) -> Generator[InferenceInvocation | None, None, None]:
-    if not _tracing_enabled():
-        yield None
-        return
-    invocation = _get_telemetry_handler().inference(
-        gen_ai.to_standard_provider_name(provider), request_model=model
-    )
-    invocation.suspend()
-    try:
-        _record_chat_settings(invocation, settings, tool_choice, output_schema)
-        _record_chat_content(invocation, input_items, tools)
-        yield invocation
-    except Exception as e:
-        sdk_error = e.__cause__ if isinstance(e.__cause__, Exception) else e
-        invocation.span.record_exception(sdk_error)
-        invocation.fail(
-            Error(
-                message=f"{type(sdk_error).__name__}: {sdk_error}",
-                type=fq_exception_type(sdk_error),
-                exception=sdk_error,
-            )
-        )
-        raise
-    finally:
-        invocation.stop()
-
-
-def _record_chat_settings(
-    invocation: InferenceInvocation,
-    settings: Mapping[str, Any],
-    tool_choice: "ToolChoice | None",
-    output_schema: Any | None,
-) -> None:
-    invocation.temperature = settings.get("temperature")
-    invocation.top_p = settings.get("top_p")
-    invocation.top_k = settings.get("top_k")
-    invocation.max_tokens = (
-        settings.get("max_tokens")
-        or settings.get("max_output_tokens")
-        or settings.get("max_completion_tokens")
-    )
-    invocation.seed = settings.get("seed")
-    invocation.frequency_penalty = settings.get("frequency_penalty")
-    invocation.presence_penalty = settings.get("presence_penalty")
-    invocation.stop_sequences = gen_ai.read_stop_sequences(settings)
-    invocation.reasoning_level = gen_ai.read_reasoning_level(settings)
-    if output_schema is not None:
-        invocation.output_type = gen_ai.JSON_OUTPUT
-    if invocation.span.is_recording():
-        request_settings = _build_request_settings(settings, tool_choice, output_schema)
-        invocation.attributes[ATTR_LLM_SETTINGS] = _truncate_if_needed(
-            json.dumps(
-                to_jsonable_python(request_settings, fallback=str), ensure_ascii=False
-            )
-        )
-
-
-def _build_request_settings(
-    settings: Mapping[str, Any],
-    tool_choice: "ToolChoice | None",
-    output_schema: Any | None,
-) -> dict[str, Any]:
-    request_settings = {
-        key: value for key, value in settings.items() if key != "extra_headers"
-    }
-    if tool_choice is not None:
-        request_settings["tool_choice"] = tool_choice
-    if output_schema is not None:
-        request_settings["output_schema"] = TypeAdapter(output_schema).json_schema()
-    return request_settings
-
-
-def _record_chat_content(
-    invocation: InferenceInvocation,
-    input_items: Sequence[InputItem],
-    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
-) -> None:
-    if not invocation.span.is_recording() or not _should_send_prompts():
-        return
-    system_instructions, messages = gen_ai.to_input_messages(input_items)
-    if system_instructions:
-        invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = _dump_within_length_limit(
-            system_instructions
-        )
-    invocation.attributes[GEN_AI_INPUT_MESSAGES] = _dump_within_length_limit(messages)
-    if tools:
-        invocation.attributes[GEN_AI_TOOL_DEFINITIONS] = _dump_within_length_limit(
-            gen_ai.to_tool_definitions(tools.values())
-        )
-
-
-@contextmanager
-def activate_chat_span(
-    invocation: InferenceInvocation | None,
-) -> Generator[None, None, None]:
-    if invocation is None:
-        yield
-        return
-    with invocation.activate(), suppress_instrumentation():
-        yield
-
-
-def record_chat_chunk(invocation: InferenceInvocation | None) -> None:
-    if invocation is not None:
-        invocation.record_stream_chunk()
-
-
-def record_chat_response(
-    invocation: InferenceInvocation | None, response: Response
-) -> None:
-    if invocation is None:
-        return
-    invocation.response_model_name = response.model
-    invocation.response_id = response.id
-    invocation.finish_reasons = [gen_ai.map_finish_reason(response)]
-    usage = response.usage
-    if usage is not None:
-        invocation.input_tokens = usage.input_tokens
-        invocation.output_tokens = usage.output_tokens
-        invocation.cache_read_input_tokens = (
-            usage.input_tokens_details.cached_tokens or None
-        )
-        invocation.cache_write_input_tokens = (
-            usage.input_tokens_details.cache_write_tokens or None
-        )
-        invocation.thinking_tokens = (
-            usage.output_tokens_details.reasoning_tokens or None
-        )
-    if invocation.span.is_recording() and _should_send_prompts():
-        invocation.attributes[GEN_AI_OUTPUT_MESSAGES] = _dump_within_length_limit(
-            gen_ai.to_output_messages(response)
-        )
 
 
 def _resolve_span_kind(instance: Any | None, default: SpanKind) -> SpanKind:

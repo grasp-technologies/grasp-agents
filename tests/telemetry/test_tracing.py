@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import http.server
 import json
 import os
-import threading
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -26,6 +24,7 @@ from pydantic import BaseModel
 
 from grasp_agents.agent.llm_agent import LLMAgent
 from grasp_agents.durability import InMemoryCheckpointStore
+from grasp_agents.file_backend import LocalFileBackend
 from grasp_agents.llm_providers.litellm.lite_llm import LiteLLM
 from grasp_agents.processors.processor import Processor
 from grasp_agents.session_context import SessionContext
@@ -43,9 +42,10 @@ from grasp_agents.telemetry.decorators import (
     _resolve_run_span_context,
     _resolve_span_kind,
     _to_plain,
-    _truncate_if_needed,
+    truncate_if_needed,
 )
 from grasp_agents.tools.agent_tool import AgentTool
+from grasp_agents.tools.file_edit import ReadTool
 from grasp_agents.types.content import ReasoningSummary
 from grasp_agents.types.errors import ProcRunError
 from grasp_agents.types.events import Event, ProcPayloadOutEvent
@@ -71,11 +71,11 @@ from tests._helpers import (
     _tool_call_response,
 )
 from tests.agent.test_context_window import _answer
-from tests.evals.test_cli import _Collector
 from tests.llm.test_resilience import _NO_DELAY, LazyStreamCloudLLM
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from grasp_agents.llm.llm import LLM
     from grasp_agents.types.items import InputItem
@@ -515,7 +515,6 @@ class TestToolSpan:
     @pytest.mark.parametrize("entry_point", ["run", "call", "run_stream_keyword"])
     @pytest.mark.asyncio(loop_scope="function")
     async def test_records_the_call(self, entry_point: str) -> None:
-        """The span names the tool and call and records only its input and output."""
         tool = AddTool()
         agent_ctx = _make_agent_ctx().for_tool_call("call_7")
         if entry_point == "run":
@@ -537,6 +536,20 @@ class TestToolSpan:
         assert json.loads(str(attrs["gen_ai.tool.call.arguments"])) == {"a": 1, "b": 2}
         if entry_point != "run_stream_keyword":
             assert json.loads(str(attrs["gen_ai.tool.call.result"])) == 3
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_records_an_input_named_path(self, tmp_path: Path) -> None:
+        notes_file = tmp_path / "notes.md"
+        notes_file.write_text("Buy milk.")
+        ctx = SessionContext[Any](
+            file_backend=LocalFileBackend(allowed_roots=[tmp_path])
+        )
+
+        await ReadTool()(path=str(notes_file), limit=5, ctx=ctx)
+
+        (span,) = _exporter.get_finished_spans()
+        arguments = str((span.attributes or {})["gen_ai.tool.call.arguments"])
+        assert json.loads(arguments) == {"path": str(notes_file), "limit": 5}
 
 
 # ========================================================================= #
@@ -634,7 +647,6 @@ class TestChatSpan:
     @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
     @pytest.mark.asyncio(loop_scope="function")
     async def test_records_request_response_and_usage(self, stream: bool) -> None:
-        """Settings come from the LLM and the call; the rest from the response."""
         served = _text_response("4").model_copy(
             update={
                 "model": "gpt-test-2025-01-01",
@@ -752,14 +764,17 @@ class TestChatSpan:
         assert attrs["gen_ai.output.type"] == "json"
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_records_all_request_settings_as_one_json(self) -> None:
+    async def test_records_only_known_safe_settings_as_one_json(self) -> None:
         llm = _RecordingCloudLLM(
             model_name="gpt-test",
             llm_settings={
                 "temperature": 0.2,
                 "top_p": 0.5,
                 "reasoning": Reasoning(effort="high"),
+                "user": "ada@example.com",
                 "extra_headers": {"Authorization": "Bearer secret"},
+                "extra_body": {"token": "secret"},
+                "api_key": "secret",
             },
             apply_output_schema_via_provider=True,
             served=_text_response('{"a": 2, "b": 2}'),
@@ -827,7 +842,6 @@ class TestChatSpan:
     async def test_records_requested_reasoning_level(
         self, llm_settings: dict[str, Any], call_settings: dict[str, Any]
     ) -> None:
-        """The level is read from either API's setting, LLM-level or per call."""
         llm = _RecordingCloudLLM(model_name="gpt-test", llm_settings=llm_settings)
 
         await llm.generate_response(_USER_INPUT, **call_settings)
@@ -1040,6 +1054,42 @@ class TestChatSpan:
         assert len(contents) == 10
         assert all(len(content) < len(long_text) for content in contents)
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_middle_items_are_left_out_when_shortening_is_not_enough(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "3000")
+        answers = [_answer(f"answer {index}") for index in range(1, 100)]
+
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            [InputMessageItem.from_text("question"), *answers],
+            tools={f"add_{index}": AddTool() for index in range(100)},
+        )
+
+        (span,) = _chat_spans()
+        attrs = span.attributes or {}
+        recorded_messages = str(attrs["gen_ai.input.messages"])
+        assert len(recorded_messages) <= 3000
+        messages = json.loads(recorded_messages)
+        assert messages[0]["parts"][0]["content"] == "question"
+        assert messages[-1]["parts"][0]["content"] == "answer 99"
+        omitted_message_count = 100 - (len(messages) - 1)
+        omission_text = f"…[{omitted_message_count} omitted]…"
+        assert {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": omission_text}],
+        } in messages
+
+        recorded_tools = str(attrs["gen_ai.tool.definitions"])
+        assert len(recorded_tools) <= 3000
+        tools = json.loads(recorded_tools)
+        assert tools[0]["name"] == tools[-1]["name"] == "add"
+        omitted_tool_count = 100 - (len(tools) - 1)
+        assert {
+            "type": "function",
+            "name": f"…[{omitted_tool_count} omitted]…",
+        } in tools
+
     @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
     @pytest.mark.asyncio(loop_scope="function")
     async def test_each_attempt_gets_its_own_span(self, stream: bool) -> None:
@@ -1071,8 +1121,6 @@ class TestChatSpan:
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_stream_consumer_runs_outside_the_chat_span(self) -> None:
-        """Work traced between events is exported and not under the chat span."""
-
         @traced(name="handle_event")
         def handle_event() -> None:
             pass
@@ -1203,13 +1251,13 @@ class TestHelpers:
     def test_truncate_tiny_limit_falls_back_to_head_clip(self) -> None:
         # Limit too small to fit a head…tail marker → plain head clip.
         with patch.dict(os.environ, {"OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT": "5"}):
-            assert _truncate_if_needed("hello world") == "hello"
-            assert _truncate_if_needed("hi") == "hi"
+            assert truncate_if_needed("hello world") == "hello"
+            assert truncate_if_needed("hi") == "hi"
 
     def test_truncate_keeps_head_and_tail(self) -> None:
         with patch.dict(os.environ, {"OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT": "60"}):
             text = "H" * 40 + "X" * 200 + "T" * 40
-            out = _truncate_if_needed(text)
+            out = truncate_if_needed(text)
             assert len(out) <= 60  # never exceeds the limit
             assert out.startswith("H")  # head kept
             assert out.endswith("T")  # tail kept
@@ -1219,7 +1267,7 @@ class TestHelpers:
     def test_truncate_no_limit(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", None)
-            assert _truncate_if_needed("hello world") == "hello world"
+            assert truncate_if_needed("hello world") == "hello world"
 
 
 # ========================================================================= #
@@ -1232,7 +1280,6 @@ class TestTraceContentGate:
     async def test_content_off_records_no_content(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """No span carries messages, tool definitions, arguments or results."""
         monkeypatch.setenv("GRASP_TRACE_CONTENT", "false")
 
         @traced(name="echo")
@@ -1305,35 +1352,7 @@ class TestTelemetrySetup:
             assert first_calls == 1
             assert add_mock.call_count == first_calls
         finally:
-            phoenix_mod._phoenix_attached.discard(provider)
-
-    def test_init_phoenix_sends_the_project_name(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The collector receives the project in the ``x-project-name`` header."""
-        from grasp_agents.telemetry import phoenix as phoenix_mod
-        from grasp_agents.telemetry.setup import init_tracing
-
-        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Collector)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        provider = init_tracing(project_name="test")
-        try:
-            with patch.object(provider, "add_span_processor") as add_mock:
-                phoenix_mod.init_phoenix(
-                    project_name="evals-project",
-                    collector_endpoint=(
-                        f"http://127.0.0.1:{server.server_address[1]}/v1/traces"
-                    ),
-                )
-            exporting_provider = TracerProvider()
-            exporting_provider.add_span_processor(add_mock.call_args.args[0])
-            exporting_provider.get_tracer("test").start_span("probe").end()
-        finally:
-            server.shutdown()
-            phoenix_mod._phoenix_attached.discard(provider)
-
-        assert _Collector.received_headers[-1]["x-project-name"] == "evals-project"
+            phoenix_mod._attached_projects.pop(provider, None)
 
     def test_add_exporter_attaches_to_provider(self) -> None:
         from grasp_agents.telemetry.setup import add_exporter
