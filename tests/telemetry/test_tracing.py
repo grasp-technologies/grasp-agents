@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from grasp_agents.agent.llm_agent import LLMAgent
 from grasp_agents.durability import InMemoryCheckpointStore
 from grasp_agents.file_backend import LocalFileBackend
+from grasp_agents.llm.fallback_llm import FallbackLLM
 from grasp_agents.llm_providers.litellm.lite_llm import LiteLLM
 from grasp_agents.processors.processor import Processor
 from grasp_agents.session_context import SessionContext
@@ -715,6 +716,29 @@ class TestChatSpan:
         else:
             assert "gen_ai.response.time_to_first_chunk" not in attrs
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_llm_that_is_not_a_cloud_llm_gets_a_span(self) -> None:
+        await MockLLM(
+            model_name="local-model", responses_queue=[_text_response("4")]
+        ).generate_response(_USER_INPUT)
+
+        (span,) = _chat_spans()
+        assert span.name == "chat local-model"
+        assert (span.attributes or {})["gen_ai.provider.name"] == ""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_metadata_added_by_a_subclass_is_recorded(self) -> None:
+        class LLMWithPromptVersion(_RecordingCloudLLM):
+            def _build_chat_span_attributes(self, input, **call):
+                attributes = super()._build_chat_span_attributes(input, **call)
+                attributes["metadata"] = {"app.prompt.version": "v3"}
+                return attributes
+
+        await LLMWithPromptVersion(model_name="gpt-test").generate_response(_USER_INPUT)
+
+        (span,) = _chat_spans()
+        assert (span.attributes or {}).get("app.prompt.version") == "v3"
+
     @pytest.mark.parametrize(
         ("stop", "stop_sequences"),
         [
@@ -809,13 +833,18 @@ class TestChatSpan:
         settings = json.loads(str((span.attributes or {})["grasp.llm.settings"]))
         assert settings["output_schema"] == SurveyAnswers.model_json_schema()
 
+    @pytest.mark.parametrize(
+        "llm",
+        [
+            pytest.param(_RecordingCloudLLM(model_name="gpt-test"), id="cloud_llm"),
+            pytest.param(MockLLM(responses_queue=[_text_response("4")]), id="own_llm"),
+        ],
+    )
     @pytest.mark.asyncio(loop_scope="function")
     async def test_output_schema_not_sent_to_the_provider_is_not_recorded(
-        self,
+        self, llm: LLM
     ) -> None:
-        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
-            _USER_INPUT, output_schema=str
-        )
+        await llm.generate_response(_USER_INPUT, output_schema=str)
 
         (span,) = _chat_spans()
         attrs = span.attributes or {}
@@ -1105,6 +1134,33 @@ class TestChatSpan:
         assert (failed.status.description or "").startswith("RateLimitError")
         assert _exception_events(failed)
         assert retried.status.status_code is not trace.StatusCode.ERROR
+
+    @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_fallback_llm_leaves_the_spans_to_its_members(
+        self, stream: bool
+    ) -> None:
+        primary = _RecordingCloudLLM(
+            model_name="gpt-primary", fail_attempts=3, retry_policy=_NO_DELAY
+        )
+        fallback = _RecordingCloudLLM(model_name="gpt-fallback")
+
+        await _generate(
+            FallbackLLM(primary=primary, fallbacks=(fallback,)),
+            _USER_INPUT,
+            stream=stream,
+        )
+
+        recorded = [
+            (span.name, span.status.status_code is trace.StatusCode.ERROR)
+            for span in _exporter.get_finished_spans()
+        ]
+        assert recorded == [
+            ("chat gpt-primary", True),
+            ("chat gpt-primary", True),
+            ("chat gpt-primary", True),
+            ("chat gpt-fallback", False),
+        ]
 
     @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
     @pytest.mark.asyncio(loop_scope="function")

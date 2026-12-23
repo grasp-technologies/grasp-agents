@@ -123,10 +123,28 @@ JSON keeps non-ASCII text as written.
 writes the messages itself under `GRASP_TRACE_CONTENT`, so long and non-ASCII
 messages stay valid JSON within the length limit.
 
-`CloudLLM`, the base of every provider class, writes the span, because it makes
-the provider call. An `LLM` that only passes calls on, such as `FallbackLLM`,
-writes none, so a call that falls back shows one span per model tried. The span
+`LLM` writes the span, so every subclass is traced, your own included. The span
 includes the time a call waits for the LLM's `rate_limiter`.
+
+An `LLM` that only passes calls on to other `LLM`s sets
+`_writes_chat_span = False`, as `FallbackLLM` does, so a call that falls back
+shows the spans of every model tried. Without it, the outer `LLM` writes one
+span of its own and the models it calls write none, because instrumentation,
+`@traced` included, is suppressed inside a `chat` span.
+
+To record more, override `_build_chat_span_attributes`. `LLM` leaves `provider`
+and `output_schema` as `None`; `CloudLLM` fills them in. Each `metadata` entry
+becomes a span attribute under its own name, even when `GRASP_TRACE_CONTENT` is
+`false`, so keep credentials and personal data out of it:
+
+```python
+class LocalLLM(LLM):
+    def _build_chat_span_attributes(self, input, **call):
+        attributes = super()._build_chat_span_attributes(input, **call)
+        attributes["provider"] = "llama.cpp"
+        attributes["metadata"] = {"llama_cpp.quantization": "q4"}
+        return attributes
+```
 
 | Attribute | Value |
 |---|---|
@@ -142,7 +160,7 @@ includes the time a call waits for the LLM's `rate_limiter`.
 
 A provider error sets the span's status to ERROR, with the SDK exception's
 class name first in the message. It also sets `error.type` and records the
-exception as a span event. Only the provider SDK call runs with the span
+exception as a span event. Only the LLM's own work on the call runs with the span
 current, so spans a caller opens while consuming a stream are not its children.
 Provider SDK and HTTP client instrumentation is suppressed during the call.
 

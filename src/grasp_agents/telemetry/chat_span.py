@@ -2,7 +2,7 @@ import json
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from opentelemetry.instrumentation.utils import (
     is_instrumentation_enabled,
@@ -18,6 +18,7 @@ from opentelemetry.util.genai.handler import TelemetryHandler
 from opentelemetry.util.genai.invocation import InferenceInvocation
 from opentelemetry.util.genai.types import Error
 from opentelemetry.util.genai.utils import fq_exception_type
+from opentelemetry.util.types import AttributeValue
 from pydantic import BaseModel, TypeAdapter
 from pydantic_core import to_jsonable_python
 
@@ -77,6 +78,17 @@ _RECORDED_SETTINGS = frozenset(
 )
 
 
+class ChatSpanAttributes(TypedDict):
+    model: str
+    provider: str | None
+    settings: Mapping[str, Any]
+    input_items: Sequence[InputItem]
+    tools: "Mapping[str, BaseTool[BaseModel, Any, Any]] | None"
+    tool_choice: "ToolChoice | None"
+    output_schema: Any | None
+    metadata: NotRequired[Mapping[str, AttributeValue]]
+
+
 @cache
 def _get_telemetry_handler() -> TelemetryHandler:
     return TelemetryHandler(instrumentation_scope_name=TRACER_NAME)
@@ -84,25 +96,20 @@ def _get_telemetry_handler() -> TelemetryHandler:
 
 @contextmanager
 def start_chat_span(
-    model: str,
-    provider: str | None,
-    settings: Mapping[str, Any],
-    input_items: Sequence[InputItem],
-    *,
-    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
-    tool_choice: "ToolChoice | None",
-    output_schema: Any | None,
+    attributes: ChatSpanAttributes, *, enabled: bool
 ) -> Generator[InferenceInvocation | None, None, None]:
-    if not is_instrumentation_enabled():
+    if not enabled or not is_instrumentation_enabled():
         yield None
         return
     invocation = _get_telemetry_handler().inference(
-        gen_ai.to_standard_provider_name(provider), request_model=model
+        gen_ai.to_standard_provider_name(attributes["provider"]),
+        request_model=attributes["model"],
     )
     invocation.suspend()
     try:
-        _record_chat_settings(invocation, settings, tool_choice, output_schema)
-        _record_chat_content(invocation, input_items, tools)
+        _record_chat_settings(invocation, attributes)
+        _record_chat_content(invocation, attributes)
+        invocation.attributes.update(attributes.get("metadata", {}))
         yield invocation
     except Exception as e:
         sdk_error = e.__cause__ if isinstance(e.__cause__, Exception) else e
@@ -120,11 +127,9 @@ def start_chat_span(
 
 
 def _record_chat_settings(
-    invocation: InferenceInvocation,
-    settings: Mapping[str, Any],
-    tool_choice: "ToolChoice | None",
-    output_schema: Any | None,
+    invocation: InferenceInvocation, attributes: ChatSpanAttributes
 ) -> None:
+    settings = attributes["settings"]
     invocation.temperature = settings.get("temperature")
     invocation.top_p = settings.get("top_p")
     invocation.top_k = settings.get("top_k")
@@ -138,10 +143,10 @@ def _record_chat_settings(
     invocation.presence_penalty = settings.get("presence_penalty")
     invocation.stop_sequences = gen_ai.read_stop_sequences(settings)
     invocation.reasoning_level = gen_ai.read_reasoning_level(settings)
-    if output_schema is not None:
+    if attributes["output_schema"] is not None:
         invocation.output_type = gen_ai.JSON_OUTPUT
     if invocation.span.is_recording():
-        request_settings = _build_request_settings(settings, tool_choice, output_schema)
+        request_settings = _build_request_settings(attributes)
         invocation.attributes[ATTR_LLM_SETTINGS] = truncate_if_needed(
             json.dumps(
                 to_jsonable_python(request_settings, fallback=str), ensure_ascii=False
@@ -149,37 +154,35 @@ def _record_chat_settings(
         )
 
 
-def _build_request_settings(
-    settings: Mapping[str, Any],
-    tool_choice: "ToolChoice | None",
-    output_schema: Any | None,
-) -> dict[str, Any]:
+def _build_request_settings(attributes: ChatSpanAttributes) -> dict[str, Any]:
     request_settings = {
-        key: value for key, value in settings.items() if key in _RECORDED_SETTINGS
+        key: value
+        for key, value in attributes["settings"].items()
+        if key in _RECORDED_SETTINGS
     }
-    if tool_choice is not None:
-        request_settings["tool_choice"] = tool_choice
-    if output_schema is not None:
-        request_settings["output_schema"] = TypeAdapter(output_schema).json_schema()
+    if attributes["tool_choice"] is not None:
+        request_settings["tool_choice"] = attributes["tool_choice"]
+    if attributes["output_schema"] is not None:
+        request_settings["output_schema"] = TypeAdapter(
+            attributes["output_schema"]
+        ).json_schema()
     return request_settings
 
 
 def _record_chat_content(
-    invocation: InferenceInvocation,
-    input_items: Sequence[InputItem],
-    tools: Mapping[str, "BaseTool[BaseModel, Any, Any]"] | None,
+    invocation: InferenceInvocation, attributes: ChatSpanAttributes
 ) -> None:
     if not invocation.span.is_recording() or not should_send_prompts():
         return
-    system_instructions, messages = gen_ai.to_input_messages(input_items)
+    system_instructions, messages = gen_ai.to_input_messages(attributes["input_items"])
     if system_instructions:
         invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = dump_within_length_limit(
             system_instructions
         )
     invocation.attributes[GEN_AI_INPUT_MESSAGES] = dump_within_length_limit(messages)
-    if tools:
+    if attributes["tools"]:
         invocation.attributes[GEN_AI_TOOL_DEFINITIONS] = dump_within_length_limit(
-            gen_ai.to_tool_definitions(tools.values())
+            gen_ai.to_tool_definitions(attributes["tools"].values())
         )
 
 
