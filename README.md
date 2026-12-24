@@ -104,7 +104,7 @@ First-class integrations.
 
 - Typed streaming events for text, thinking, tool calls, and routing.
 - Rendering/debugging: a Rich `EventConsole` (always available) and an opt-in Textual TUI (experimental but actively developed) with separate subagent views.
-- OTel tracing with the backend of your choice (the repo includes a Phoenix / OpenLLMetry exporter).
+- OTel tracing with the backend of your choice (the repo includes a Phoenix exporter).
 
 **Customization**
 
@@ -160,7 +160,7 @@ uv add grasp_agents          # or: pip install grasp_agents
 | `grasp_agents[notebook-edit]` | `NotebookRead` / `NotebookEdit` (no kernel) |
 | `grasp_agents[e2b]` | Remote E2B sandbox backend |
 | `grasp_agents[tui]` | Textual terminal UI |
-| `grasp_agents[phoenix]` | Phoenix / OpenLLMetry tracing |
+| `grasp_agents[phoenix]` | Phoenix tracing |
 
 API keys are read from the environment. The same models are also reachable
 through AWS Bedrock, Google Vertex AI, and Azure OpenAI — see

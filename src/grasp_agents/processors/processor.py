@@ -110,6 +110,34 @@ def with_retry[F: Callable[..., AsyncIterator[Event[Any]]]](func: F) -> F:
     return cast("F", wrapper)
 
 
+def _read_run_input(
+    chat_inputs: Any | None = None,
+    *,
+    in_packet: Packet[Any] | None = None,
+    in_args: Any | None = None,
+    **_: Any,
+) -> Any:
+    if in_args is not None:
+        return in_args
+    if in_packet is not None:
+        return _read_payloads(in_packet)
+    return chat_inputs
+
+
+def _read_run_output(event: Event[Any]) -> Any:
+    if isinstance(event, ProcPacketOutEvent):
+        return _read_payloads(event.data)
+    if isinstance(event, ProcStreamingErrorEvent):
+        return str(event.data.error)
+    return event
+
+
+def _read_payloads(packet: Packet[Any]) -> Any:
+    if len(packet.payloads) == 1:
+        return packet.payloads[0]
+    return packet.payloads
+
+
 class Processor[InT, OutT, CtxT](
     AutoInstanceAttributesMixin,
     CheckpointPersistMixin,
@@ -569,7 +597,7 @@ class Processor[InT, OutT, CtxT](
         return deepcopy(self)
 
     @final
-    @traced(name="processor")
+    @traced(name="processor", read_input=_read_run_input, read_output=_read_run_output)
     @with_retry
     async def run_stream(
         self,

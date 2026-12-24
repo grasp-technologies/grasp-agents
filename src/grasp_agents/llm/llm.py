@@ -8,12 +8,19 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, Self, TypedDict, final
+from typing import Any, ClassVar, Self, TypedDict, final
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, with_config
 
 from grasp_agents import grasp_logging
+from grasp_agents.telemetry.chat_span import (
+    ChatSpanAttributes,
+    activate_chat_span,
+    record_chat_chunk,
+    record_chat_response,
+    start_chat_span,
+)
 from grasp_agents.tools.base import BaseTool, ToolChoice
 from grasp_agents.types.errors import (
     JSONSchemaValidationError,
@@ -62,6 +69,8 @@ class LLMSettings(TypedDict, total=False):
 
 @dataclass(frozen=True)
 class LLM(ABC):
+    _writes_chat_span: ClassVar[bool] = True
+
     model_name: str
     llm_settings: LLMSettings | None = None
     model_id: str = field(default_factory=lambda: str(uuid4())[:8])
@@ -105,6 +114,96 @@ class LLM(ABC):
     ) -> AsyncIterator[LlmEvent]:
         yield NotImplemented
 
+    # --- Tracing ---
+
+    def _build_chat_span_attributes(
+        self,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> ChatSpanAttributes:
+        del output_schema
+        return ChatSpanAttributes(
+            model=self.model_name,
+            provider=None,
+            settings={**(self.llm_settings or {}), **extra_llm_settings},
+            input_items=input,
+            tools=tools,
+            tool_choice=tool_choice,
+            output_schema=None,
+        )
+
+    async def _generate_with_chat_span(
+        self,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> Response:
+        attributes = self._build_chat_span_attributes(
+            input,
+            tools=tools,
+            output_schema=output_schema,
+            tool_choice=tool_choice,
+            **extra_llm_settings,
+        )
+        with start_chat_span(attributes, enabled=self._writes_chat_span) as invocation:
+            with activate_chat_span(invocation):
+                response = await self._generate_response_once(
+                    input,
+                    tools=tools,
+                    output_schema=output_schema,
+                    tool_choice=tool_choice,
+                    **extra_llm_settings,
+                )
+            record_chat_response(invocation, response)
+        return response
+
+    async def _generate_stream_with_chat_span(
+        self,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> AsyncIterator[LlmEvent]:
+        attributes = self._build_chat_span_attributes(
+            input,
+            tools=tools,
+            output_schema=output_schema,
+            tool_choice=tool_choice,
+            **extra_llm_settings,
+        )
+        stream = self._generate_response_stream_once(
+            input,
+            tools=tools,
+            output_schema=output_schema,
+            tool_choice=tool_choice,
+            **extra_llm_settings,
+        )
+        try:
+            with start_chat_span(
+                attributes, enabled=self._writes_chat_span
+            ) as invocation:
+                while True:
+                    try:
+                        with activate_chat_span(invocation):
+                            event = await anext(stream)
+                    except StopAsyncIteration:
+                        break
+                    record_chat_chunk(invocation)
+                    if isinstance(event, (ResponseCompleted, ResponseIncomplete)):
+                        record_chat_response(invocation, event.response)
+                    yield event  # ruff: ignore[yield-in-context-manager-in-async-generator]
+        finally:
+            await _aclose(stream)
+
     # --- API retry layer ---
 
     async def _generate_with_api_retries(
@@ -119,7 +218,7 @@ class LLM(ABC):
         """Inner retry loop for transient API errors."""
         policy = self.retry_policy
         if not policy:
-            return await self._generate_response_once(
+            return await self._generate_with_chat_span(
                 input,
                 tools=tools,
                 output_schema=output_schema,
@@ -130,7 +229,7 @@ class LLM(ABC):
         attempt = 0
         while True:
             try:
-                return await self._generate_response_once(
+                return await self._generate_with_chat_span(
                     input,
                     tools=tools,
                     output_schema=output_schema,
@@ -172,7 +271,7 @@ class LLM(ABC):
         last_seq = 0
 
         while True:
-            stream = self._generate_response_stream_once(
+            stream = self._generate_stream_with_chat_span(
                 input,
                 tools=tools,
                 output_schema=output_schema,

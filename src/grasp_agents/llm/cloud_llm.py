@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, with_c
 
 from grasp_agents import grasp_logging
 from grasp_agents.rate_limiting.rate_limiter import RateLimiter, limit_rate
+from grasp_agents.telemetry.chat_span import ChatSpanAttributes
 from grasp_agents.tools.base import BaseTool, ToolChoice
 from grasp_agents.types.errors import LLMResponseValidationError
 from grasp_agents.types.items import (
@@ -415,6 +416,23 @@ class CloudLLM(LLM):
 
         if "_get_api_stream" in cls.__dict__:
             cls._get_api_stream = limit_rate(cls._get_api_stream)  # type: ignore[method-assign]
+
+    def _build_chat_span_attributes(
+        self,
+        input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
+        *,
+        tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+        tool_choice: ToolChoice | None = None,
+        **extra_llm_settings: Any,
+    ) -> ChatSpanAttributes:
+        attributes = super()._build_chat_span_attributes(
+            input, tools=tools, tool_choice=tool_choice, **extra_llm_settings
+        )
+        attributes["provider"] = self._resolve_provider_name()
+        if self.apply_output_schema_via_provider:
+            attributes["output_schema"] = output_schema
+        return attributes
 
     async def _generate_response_once(
         self,

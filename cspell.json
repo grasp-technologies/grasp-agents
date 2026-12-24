@@ -58,6 +58,7 @@
         "evalue",
         "evts",
         "fsize",
+        "genai",
         "getpgid",
         "Ghostty",
         "greppable",

@@ -10,7 +10,7 @@ On top of the providers sit the retry layer (`RetryPolicy`), the model cascade
 
 | Name | Module | Role |
 |---|---|---|
-| `LLM`, `LLMSettings` | `llm/llm.py` | Abstract base: retry + validation pipeline, `generate_response` / `generate_response_stream` |
+| `LLM`, `LLMSettings` | `llm/llm.py` | Abstract base: retry + validation pipeline, the `chat` span of each attempt, `generate_response` / `generate_response_stream` |
 | `CloudLLM`, `CloudLLMSettings`, `APIProvider` | `llm/cloud_llm.py` | Base for API-backed providers: endpoint resolution, error mapping, cost stamping, rate limiting, foreign-reasoning handling |
 | `OpenAIResponsesLLM` | `llm_providers/openai_responses/` | OpenAI Responses API |
 | `OpenAILLM` | `llm_providers/openai_completions/` | OpenAI Chat Completions, and any endpoint speaking it |
@@ -335,6 +335,8 @@ automatically (`CloudLLM.__init_subclass__`).
    requires a `platform` (`CloudLLM._validate_platform`).
 6. Credentials (`api_provider`, `platform_config`) are excluded from `repr`.
 7. `LLM.__deepcopy__` returns `self`: copies of an agent share one LLM instance.
+8. An `LLM` that only passes calls on to other `LLM`s sets
+   `_writes_chat_span = False` (see [Observability](observability.md)).
 
 ## Limitations
 

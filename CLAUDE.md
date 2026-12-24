@@ -259,7 +259,8 @@ agent.add_system_prompt_section(...) / agent.add_input_attachment(...)
   `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` (for example
   `http://localhost:6006/v1/traces`; run a local Phoenix with
   `cd phoenix && docker compose up -d`). Spans come from `@traced` on
-  processor and method entry points.
+  processor and method entry points, and from `LLM` for each model call
+  (`telemetry/chat_span.py`).
 - **Logging.** stdlib `logging` under the `grasp_agents.*` namespace. The library
   attaches no handlers (the host owns output, or calls
   `enable_verbose_stdout_logging()`). The levels:

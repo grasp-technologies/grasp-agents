@@ -6,10 +6,12 @@ import os
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
+from grasp_agents.telemetry import init_tracing
+from grasp_agents.telemetry.phoenix import init_phoenix, read_phoenix_project
+
 logger = logging.getLogger(__name__)
 
 TRACE_PROJECT_ENV = "GRASP_EVALS_TRACE_PROJECT"
-_PROJECT_ATTRIBUTE = "openinference.project.name"
 
 
 def trace_project() -> str | None:
@@ -20,8 +22,7 @@ def trace_project() -> str | None:
     provider = trace.get_tracer_provider()
     if not isinstance(provider, TracerProvider):
         return None
-    name = provider.resource.attributes.get(_PROJECT_ATTRIBUTE)
-    return str(name) if name else None
+    return read_phoenix_project(provider)
 
 
 def start_tracing(project: str, *, endpoint: str | None = None) -> str:
@@ -44,17 +45,10 @@ def start_tracing(project: str, *, endpoint: str | None = None) -> str:
         return existing
     if isinstance(trace.get_tracer_provider(), TracerProvider):
         raise ValueError(  # ruff: ignore[type-check-without-type-error]
-            "Tracing is already set up without a Phoenix project (resource "
-            f"attribute {_PROJECT_ATTRIBUTE!r}), so spans would not reach "
-            f"{project!r}: set the attribute where tracing is set up instead"
+            "Tracing is already set up without a Phoenix project, so spans would "
+            f"not reach {project!r}: call init_phoenix where tracing is set up "
+            "instead"
         )
-    from grasp_agents.telemetry import (  # ruff: ignore[import-outside-top-level]
-        init_tracing,
-    )
-    from grasp_agents.telemetry.phoenix import (  # ruff: ignore[import-outside-top-level]
-        init_phoenix,
-    )
-
     target = endpoint or os.environ.get("TELEMETRY_COLLECTOR_HTTP_ENDPOINT")
     if not target:
         base_url = os.environ.get("PHOENIX_BASE_URL")

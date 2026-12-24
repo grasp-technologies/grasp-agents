@@ -1,6 +1,6 @@
 [project]
 name = "grasp_agents"
-version = "1.7.0"
+version = "1.8.0"
 description = "Grasp Agents Library"
 readme = "README.md"
 requires-python = ">=3.12,<4"
@@ -21,7 +21,10 @@ dependencies = [
     "pyyaml>=6.0.2,<7",
     "regex>=2024.11.6",
     "pydantic>=2.11,<3",
+    "opentelemetry-instrumentation>=0.65b0,<1",
     "opentelemetry-sdk>=1.37.0,<2",
+    "opentelemetry-semantic-conventions>=0.65b0,<1",
+    "opentelemetry-util-genai>=1.3b0,<1.4",
     "rich>=14.0,<15",
     "python-dotenv>=1.0,<2",
 ]
@@ -75,11 +78,6 @@ notebook = ["grasp-agents[code-exec,notebook-edit]"]
 phoenix = [
     "arize-phoenix-otel>=0.13.1,<1",
     "arize-phoenix-client>=3.5,<4",
-    "openinference-instrumentation-openllmetry>=0.1.2,<1",
-    "openinference-instrumentation-openai>=0.1.32,<1",
-    "openinference-instrumentation-litellm>=0.1.25,<1",
-    "openinference-instrumentation-anthropic>=1,<2",
-    "openinference-instrumentation-google-genai>=1.1,<2",
 ]
 tui = [
     "textual>=8.0,<9",

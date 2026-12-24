@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import functools
+import http.server
 import json
 import os
 import shutil
@@ -30,7 +31,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, ClassVar, Literal, Self
 
 import pytest
 from pydantic import BaseModel, Field
@@ -447,3 +448,18 @@ async def max_loop_gap[T](awaitable: Awaitable[T]) -> tuple[T, float]:
     finally:
         ticker.cancel()
     return result, max(gaps)
+
+
+class TraceCollector(http.server.BaseHTTPRequestHandler):
+    received: ClassVar[list[str]] = []
+    received_bodies: ClassVar[list[bytes]] = []
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.received.append(self.path)
+        self.received_bodies.append(body)
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return

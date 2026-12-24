@@ -1,8 +1,8 @@
 """
 Telemetry setup helpers.
 
-Provides TracerProvider initialization, LLM auto-instrumentation,
-and convenience functions for common OTel exporters.
+Provides TracerProvider initialization and convenience functions for common
+OTel exporters.
 """
 
 import threading
@@ -20,7 +20,7 @@ from opentelemetry.sdk.trace.export import (
 )
 from opentelemetry.trace import Span
 
-from .decorators import stamp_session_attributes
+from .tracing import stamp_session_attributes
 
 logger = getLogger(__name__)
 
@@ -58,12 +58,7 @@ def init_tracing(project_name: str = "grasp-agents") -> TracerProvider:
             return existing
 
         provider = TracerProvider(
-            resource=Resource.create(
-                {
-                    SERVICE_NAME: project_name,
-                    "openinference.project.name": project_name,
-                }
-            ),
+            resource=Resource.create({SERVICE_NAME: project_name})
         )
         # Propagates the run's session id onto every span (see the processor).
         provider.add_span_processor(SessionSpanProcessor())

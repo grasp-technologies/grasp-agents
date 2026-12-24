@@ -4,7 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
@@ -79,7 +79,11 @@ class FallbackLLM(LLM):
     supports it — so context budgeting and feature gating hold for
     whichever member ends up serving. ``model_name`` defaults to the
     primary's and is used for logging and tokenizer selection.
+
+    Writes no ``chat`` span of its own: each member writes one per attempt.
     """
+
+    _writes_chat_span: ClassVar[bool] = False
 
     model_name: str = ""
     retry_policy: RetryPolicy | None = None
