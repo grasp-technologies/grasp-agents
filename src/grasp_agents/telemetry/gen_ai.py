@@ -3,7 +3,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
 
-from grasp_agents.types.content import InputText, OutputMessageText
+from grasp_agents.types.content import (
+    InputImage,
+    InputPart,
+    InputText,
+    OutputMessageText,
+)
 from grasp_agents.types.items import (
     FunctionToolCallItem,
     FunctionToolOutputItem,
@@ -126,12 +131,7 @@ def _read_role(item: InputItem | OutputItem) -> str:
 def _to_parts(item: InputItem | OutputItem) -> list[Part]:
     match item:
         case InputMessageItem():
-            return [
-                {"type": "text", "content": part.text}
-                if isinstance(part, InputText)
-                else {"type": part.type}
-                for part in item.content
-            ]
+            return [_to_input_part(part) for part in item.content]
         case OutputMessageItem():
             return [
                 {
@@ -157,7 +157,8 @@ def _to_parts(item: InputItem | OutputItem) -> list[Part]:
                     "type": "tool_call_response",
                     "id": item.call_id,
                     "response": item.text,
-                }
+                },
+                *[_to_input_part(part) for part in (*item.images, *item.files)],
             ]
         case ReasoningItem():
             text = item.summary_text or item.content_text
@@ -173,3 +174,18 @@ def _to_parts(item: InputItem | OutputItem) -> list[Part]:
             ]
         case _:
             return []
+
+
+def _to_input_part(part: InputPart) -> Part:
+    match part:
+        case InputText():
+            return {"type": "text", "content": part.text}
+        case InputImage(is_base64=True):
+            return {
+                "type": "blob",
+                "modality": "image",
+                "mime_type": part.mime_type,
+                "content": part.to_str().partition(",")[2],
+            }
+        case _:
+            return {"type": part.type}

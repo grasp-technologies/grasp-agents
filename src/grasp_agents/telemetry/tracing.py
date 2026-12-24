@@ -1,5 +1,5 @@
 """
-Tracing decorators using raw OpenTelemetry API.
+Step spans and the ``traced`` decorator, using the raw OpenTelemetry API.
 
 Follows the OTel library instrumentation pattern: depends on the OpenTelemetry
 API packages, not the SDK.
@@ -85,6 +85,10 @@ _TOOL_FRAMEWORK_KWARGS = frozenset({"ctx", "exec_id", "progress_callback", "agen
 DEFAULT_EXCLUDE_FIELDS = {"_hidden_params", "responses"}
 TRACER_NAME = "grasp_agents"
 
+_DEFAULT_IMAGE_LIMIT = 200_000
+_BASE64_DATA_URI = re.compile(r"data:([\w.+/-]+);base64,([A-Za-z0-9+/=]+)")
+_BASE64_FILE_DATA = re.compile(r'"file_data": "([A-Za-z0-9+/=]+)"')
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -111,19 +115,20 @@ def _to_plain(obj: Any, exclude_fields: set[str] | None = None) -> Any:
     return obj
 
 
-def truncate_if_needed(text: str) -> str:
-    limit_str = os.getenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT")
-    if not limit_str:
-        return text
+def _read_limit(variable: str, *, default: int) -> int:
     try:
-        limit = int(limit_str)
-    except ValueError:
-        return text
+        return int(os.environ[variable])
+    except (KeyError, ValueError):
+        return default
+
+
+def truncate_if_needed(text: str) -> str:
+    limit = _read_limit("GRASP_TRACE_TEXT_LIMIT", default=0)
     if limit <= 0 or len(text) <= limit:
         return text
     # Keep the head AND tail, dropping the middle: the start and end of a
     # prompt/response carry the most signal (the bulk is usually repetitive
-    # context). Fitted within `limit` so the SDK's own head-only cap never fires.
+    # context).
     marker = f" …[{len(text) - limit} chars]… "
     keep = limit - len(marker)
     if keep <= 0:
@@ -138,21 +143,47 @@ def truncate_if_needed(text: str) -> str:
     return (text[:head] + marker + text[len(text) - tail :])[:limit]
 
 
-def dump_with_truncated_texts(value: Any) -> str:
-    return json.dumps(_truncate_texts(value), ensure_ascii=False)
+def dump_within_limits(value: Any) -> str:
+    return json.dumps(_apply_limits(value), ensure_ascii=False)
 
 
-def _truncate_texts(value: Any) -> Any:
-    if isinstance(value, str):
-        return truncate_if_needed(value)
-    if isinstance(value, list):
-        return [_truncate_texts(item) for item in cast("list[Any]", value)]
-    if isinstance(value, dict):
-        return {
-            key: _truncate_texts(item)
-            for key, item in cast("dict[str, Any]", value).items()
-        }
-    return value
+def _apply_limits(value: Any) -> Any:
+    match value:
+        case str():
+            return truncate_if_needed(value)
+        case list():
+            return [_apply_limits(item) for item in cast("list[Any]", value)]
+        case {"type": "blob", "mime_type": str(), "content": str()}:
+            return _label_long_image(cast("gen_ai.Part", value))
+        case dict():
+            return {
+                key: _apply_limits(item)
+                for key, item in cast("dict[str, Any]", value).items()
+            }
+        case _:
+            return value
+
+
+def _label_long_image(image: gen_ai.Part) -> gen_ai.Part:
+    content = image["content"]
+    if len(content) <= _read_limit(
+        "GRASP_TRACE_IMAGE_LIMIT", default=_DEFAULT_IMAGE_LIMIT
+    ):
+        return image
+    return {"type": "text", "content": _build_base64_label(image["mime_type"], content)}
+
+
+def _label_base64_in_json(text: str) -> str:
+    text = _BASE64_DATA_URI.sub(
+        lambda data: _build_base64_label(data[1], data[2]), text
+    )
+    return _BASE64_FILE_DATA.sub(
+        lambda data: f'"file_data": "{_build_base64_label("file", data[1])}"', text
+    )
+
+
+def _build_base64_label(kind: str, content: str) -> str:
+    return f"[{kind}, {len(content)} characters]"
 
 
 def should_send_prompts() -> bool:
@@ -432,11 +463,13 @@ def _run_span(
 
 
 def _dump_json(value: Any, exclude_fields: set[str] | None = None) -> str:
-    return json.dumps(
-        _to_plain(value, exclude_fields=exclude_fields),
-        default=str,
-        indent=2,
-        ensure_ascii=False,
+    return _label_base64_in_json(
+        json.dumps(
+            _to_plain(value, exclude_fields=exclude_fields),
+            default=str,
+            indent=2,
+            ensure_ascii=False,
+        )
     )
 
 
@@ -482,7 +515,7 @@ def _handle_span_input(
                 text = _to_text(run_input, exclude_fields)
             span.set_attribute(
                 GEN_AI_INPUT_MESSAGES,
-                dump_with_truncated_texts(gen_ai.to_text_messages("user", text)),
+                dump_within_limits(gen_ai.to_text_messages("user", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
@@ -513,7 +546,7 @@ def _handle_span_output(
                 text = _to_text(read_output(res))
             span.set_attribute(
                 GEN_AI_OUTPUT_MESSAGES,
-                dump_with_truncated_texts(gen_ai.to_text_messages("assistant", text)),
+                dump_within_limits(gen_ai.to_text_messages("assistant", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps

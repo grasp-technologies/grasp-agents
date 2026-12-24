@@ -34,6 +34,23 @@ _TEXT_AND_IMAGE = (
     '[{"role": "user", "parts": '
     '[{"type": "text", "content": "What is this?"}, {"type": "input_image"}]}]'
 )
+_TOOL_RESULT_WITH_IMAGES = (
+    '[{"role": "tool", "parts": ['
+    '{"type": "tool_call_response", "id": "call_1", "response": "21 °C"}, '
+    '{"type": "input_file"}, '
+    '{"type": "blob", "modality": "image", "mime_type": "image/png", '
+    '"content": "AAAA"}, '
+    '{"type": "text", "content": "[image/png, 200004 characters]"}]}]'
+)
+_TOOL_RESULT_THEN_IMAGES = (
+    '[{"role": "tool", "parts": ['
+    '{"type": "tool_call_response", "id": "call_1", "response": "21 °C"}, '
+    '{"type": "input_file"}]}, '
+    '{"role": "tool", "parts": ['
+    '{"type": "blob", "modality": "image", "mime_type": "image/png", '
+    '"content": "AAAA"}, '
+    '{"type": "text", "content": "[image/png, 200004 characters]"}]}]'
+)
 
 
 @pytest.mark.parametrize(
@@ -131,6 +148,21 @@ _TEXT_AND_IMAGE = (
                 "input.mime_type": "text/plain",
             },
             id="chat_message_parts_are_joined_and_image_is_named",
+        ),
+        pytest.param(
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": _TOOL_RESULT_WITH_IMAGES,
+            },
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": _TOOL_RESULT_THEN_IMAGES,
+                "input.value": (
+                    "21 °C\n\n[input_file]\n\n[image]\n\n[image/png, 200004 characters]"
+                ),
+                "input.mime_type": "text/plain",
+            },
+            id="chat_tool_result_goes_apart_from_its_images",
         ),
         pytest.param(
             {

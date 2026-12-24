@@ -9,12 +9,12 @@ consoles render the event stream for people.
 
 | Name | Module | Role |
 |---|---|---|
-| `traced`, `SpanKind` | `telemetry/decorators.py` | Span decorator for functions and methods |
+| `traced`, `SpanKind` | `telemetry/tracing.py` | Span decorator for functions and methods |
 | `init_tracing`, `add_exporter`, `add_otlp_http_exporter`, `SessionSpanProcessor` | `telemetry/setup.py` | TracerProvider setup |
 | `init_phoenix`, `PhoenixSpanExporter` | `telemetry/phoenix.py` | Phoenix exporter (`phoenix` extra) |
 | `FilteringExporter`, `LogScopeExporter`, `NoopExporter` | `telemetry/exporters.py` | Exporter wrappers / debugging |
 | OpenTelemetry GenAI names and message conversion | `telemetry/gen_ai.py` | The attribute names spans carry |
-| `set_run_span_attributes`, `derive_session_span_context` | `telemetry/decorators.py` | Enrich and correlate spans |
+| `set_run_span_attributes`, `derive_session_span_context` | `telemetry/tracing.py` | Enrich and correlate spans |
 | `enable_verbose_stdout_logging`, `setup_logging` | `grasp_logging.py` (root exports) | Opt-in log output |
 | `body_for_log`, `log_context`, `install_log_correlation`, `SecretRedactingFilter` | `grasp_logging.py` | Logging conventions |
 | `UsageTracker` | `usage_tracker.py` | Per-agent token and cost totals |
@@ -58,9 +58,12 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
     shows as the span's input and output and in Sessions. It copies a tool's
     `gen_ai.tool.call.arguments` to `input.value`, and marks workflow and task
     spans `CHAIN`. On `chat` spans it copies the text of the last input message
-    to `input.value` and of the answer to `output.value`, without reasoning and
-    with a tool call as `name(arguments)`, and moves `grasp.llm.settings` to
-    `llm.invocation_parameters`; Phoenix converts the `gen_ai.*` names itself.
+    to `input.value` and of the answer to `output.value`, without reasoning,
+    with a tool call as `name(arguments)` and an image as `[image]`. It puts
+    the images of a tool result in a message of their own, because Phoenix
+    shows nothing else of a message with a tool result. It moves
+    `grasp.llm.settings` to `llm.invocation_parameters`; Phoenix converts the
+    `gen_ai.*` names itself.
   - The filter drops cloud metadata requests.
   - It installs no provider SDK instrumentors: grasp-agents writes the `chat`
     spans itself (see **Model calls** below). An app that also calls a provider
@@ -116,14 +119,17 @@ Every step span may also carry its version (`gen_ai.agent.version` on agent
 spans, `grasp.entity.version` on the others),
 `grasp.processor.failed_attempts` (retries of a processor run, with each
 exception recorded) and `gen_ai.conversation.id` (the session key, see below).
-JSON keeps non-ASCII text as written.
+JSON keeps non-ASCII text as written. In it, a base64 image or file is named by
+its type and length, such as `[image/png, 48210 characters]` or `[file, 91200
+characters]`: look for the image itself on the `chat` span of the model call
+that got it.
 
 **Model calls.** Each attempt at a provider, retries included, is one `chat
 {model}` span (kind `CLIENT`) under the step that made it, written with the
 `TelemetryHandler` of `opentelemetry-util-genai`. Its message-content setting
 (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`) is not used: grasp-agents
-writes the messages itself under `GRASP_TRACE_CONTENT`, so the length limit
-counts per text and long and non-ASCII messages stay valid JSON.
+writes the messages itself under `GRASP_TRACE_CONTENT`, so the length limits
+count per text and per image, and long and non-ASCII messages stay valid JSON.
 
 `LLM` writes the span, so every subclass is traced, your own included. The span
 includes the time a call waits for the LLM's `rate_limiter`.
@@ -157,7 +163,7 @@ class LocalLLM(LLM):
 | `grasp.llm.settings` | the request's sampling, length, reasoning, output format, caching and service settings as JSON, plus `tool_choice` and, when sent to the provider, the output schema's JSON schema. Settings that can carry credentials, a person's identity or free text (`extra_headers`, `extra_body`, `metadata`, `user`, ...) and settings grasp-agents does not know are left out. Recorded even when `GRASP_TRACE_CONTENT` is `false` |
 | `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response; the finish reason is `stop`, `tool_call`, `length`, `content_filter`, or `error` when the provider ended the answer for another reason |
 | `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
-| `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). Images and files are named, not copied |
+| `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). A base64 image, in a message or in a tool result, is recorded as a `blob` part up to `GRASP_TRACE_IMAGE_LIMIT`. Files and images given by URL or file id are named, not copied |
 | `gen_ai.tool.definitions` | the tools offered to the model: name, description and parameter schema (content capture) |
 
 A provider error sets the span's status to ERROR, with the SDK exception's
@@ -191,8 +197,15 @@ settings cascade to children.
 |---|---|
 | `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` | Phoenix collector URL for `init_phoenix` |
 | `GRASP_TRACE_CONTENT` | `false` stops recording inputs, outputs and messages on spans; default `true` |
-| `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` | the most characters kept of one recorded text: a longer message content, tool argument or tool result keeps its head and tail. Each text counts on its own, so a long conversation keeps all its messages. The SDK would apply the limit to the whole conversation; `init_tracing` turns that off, and a provider you build needs `span_limits=SpanLimits(max_span_attribute_length=SpanLimits.UNSET)` |
+| `GRASP_TRACE_TEXT_LIMIT` | the most characters kept of one recorded text: a longer message content, tool argument or tool result keeps its head and tail. Each text counts on its own, so a long conversation keeps all its messages. Unset or `0`, texts are kept whole |
+| `GRASP_TRACE_IMAGE_LIMIT` | the most base64 characters kept of one image, default `200000` (about 150 KB). A longer one is named by its type and length instead, because a cut image cannot be shown; `0` names every image. Each model call records all images of its conversation, so for runs with many images call `init_phoenix(batch=True)`, which sends spans from a background thread |
 | `GRASP_SESSION_ID_ATTRIBUTES` | span attribute keys for the session id |
+
+The OpenTelemetry SDK's own `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` and
+`OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` keep the first characters of every
+attribute, a whole conversation included, so a conversation over the limit is
+no longer valid JSON. Leave them unset, and limit what grasp-agents records with
+the two limits above.
 
 ## Logging
 

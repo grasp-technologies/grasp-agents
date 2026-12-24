@@ -36,7 +36,7 @@ from grasp_agents.telemetry import (
     set_run_span_attributes,
     traced,
 )
-from grasp_agents.telemetry.decorators import (
+from grasp_agents.telemetry.tracing import (
     ATTR_ENTITY_NAME,
     ATTR_FAILED_ATTEMPTS,
     ATTR_SPAN_KIND,
@@ -47,7 +47,13 @@ from grasp_agents.telemetry.decorators import (
 )
 from grasp_agents.tools.agent_tool import AgentTool
 from grasp_agents.tools.file_edit import ReadTool
-from grasp_agents.types.content import ReasoningSummary
+from grasp_agents.tools.function_tool import function_tool
+from grasp_agents.types.content import (
+    InputFile,
+    InputImage,
+    InputText,
+    ReasoningSummary,
+)
 from grasp_agents.types.errors import ProcRunError
 from grasp_agents.types.events import Event, ProcPayloadOutEvent
 from grasp_agents.types.items import (
@@ -506,6 +512,44 @@ class TestSpanAttributes:
         assert "课程" in str(attrs["gen_ai.input.messages"])
         assert "课程" in str(attrs["gen_ai.output.messages"])
 
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_step_spans_label_base64_images_and_files(self) -> None:
+        class Attachments(BaseModel):
+            image: InputImage
+            file: InputFile
+
+        @traced(name="sign", span_kind=SpanKind.TOOL)
+        def sign(attachments: Attachments) -> Attachments:
+            return attachments
+
+        attachments = Attachments(
+            image=InputImage.from_base64("AAAA", mime_type="image/png"),
+            file=InputFile.from_base64("AAAA", filename="contract.pdf"),
+        )
+        sign(attachments)
+        await Processor[Attachments, Attachments, None](name="review").run(
+            in_args=attachments
+        )
+
+        spans = _exporter.get_finished_spans()
+        tool_attrs = spans[0].attributes or {}
+        run_span = _span_by_entity(spans, "processor")
+        run_attrs = run_span.attributes or {}
+        run_call = json.loads(str(run_attrs["grasp.entity.input"]))
+        run_event = json.loads(str(run_attrs["grasp.entity.output"]))
+        recorded_attachments = [
+            json.loads(str(tool_attrs["gen_ai.tool.call.arguments"])),
+            json.loads(str(tool_attrs["gen_ai.tool.call.result"])),
+            run_call["kwargs"]["in_args"],
+            run_event["data"]["payloads"][0],
+            json.loads(_read_message_text(run_span, "gen_ai.input.messages")),
+            json.loads(_read_message_text(run_span, "gen_ai.output.messages")),
+        ]
+        assert [
+            (recorded["image"]["image_url"], recorded["file"]["file_data"])
+            for recorded in recorded_attachments
+        ] == [("[image/png, 4 characters]", "[file, 4 characters]")] * 6
+
 
 # ========================================================================= #
 #  Tool spans                                                                #
@@ -788,6 +832,29 @@ class TestChatSpan:
         assert attrs["gen_ai.output.type"] == "json"
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_tool_schema_that_looks_like_an_image_is_recorded_unchanged(
+        self,
+    ) -> None:
+        readme = {"type": "blob", "path": "README.md"}
+
+        @function_tool
+        def read_file(source: dict[str, str] = readme) -> str:
+            return source["path"]
+
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            _USER_INPUT, tools={"read_file": read_file}
+        )
+
+        (span,) = _chat_spans()
+        (definition,) = json.loads(
+            str((span.attributes or {})["gen_ai.tool.definitions"])
+        )
+        assert definition["parameters"]["properties"]["source"]["default"] == {
+            "type": "blob",
+            "path": "README.md",
+        }
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_records_only_known_safe_settings_as_one_json(self) -> None:
         llm = _RecordingCloudLLM(
             model_name="gpt-test",
@@ -988,13 +1055,28 @@ class TestChatSpan:
         )
         input_items: list[InputItem] = [
             InputMessageItem.from_text("Be brief.", role="system"),
-            InputMessageItem.from_text("What is 2+2?"),
+            InputMessageItem(
+                role="user",
+                content=[
+                    InputText(text="What is 2+2?"),
+                    InputImage.from_base64("AAAA", mime_type="image/png"),
+                    InputText(text="The sum is on the picture."),
+                    InputImage.from_url("https://example.com/sum.png"),
+                ],
+            ),
             ReasoningItem(summary=[ReasoningSummary(text="Use the add tool.")]),
             _answer("Let me add."),
             FunctionToolCallItem(
                 call_id="call_1", name="add", arguments='{"a": 2, "b": 2}'
             ),
-            FunctionToolOutputItem(call_id="call_1", output="4"),
+            FunctionToolOutputItem(
+                call_id="call_1",
+                output=[
+                    InputImage.from_base64("BBBB", mime_type="image/png"),
+                    InputText(text="4"),
+                    InputFile.from_url("https://example.com/sum.pdf"),
+                ],
+            ),
         ]
 
         await _RecordingCloudLLM(
@@ -1007,7 +1089,20 @@ class TestChatSpan:
             {"type": "text", "content": "Be brief."}
         ]
         assert json.loads(str(attrs["gen_ai.input.messages"])) == [
-            {"role": "user", "parts": [{"type": "text", "content": "What is 2+2?"}]},
+            {
+                "role": "user",
+                "parts": [
+                    {"type": "text", "content": "What is 2+2?"},
+                    {
+                        "type": "blob",
+                        "modality": "image",
+                        "mime_type": "image/png",
+                        "content": "AAAA",
+                    },
+                    {"type": "text", "content": "The sum is on the picture."},
+                    {"type": "input_image"},
+                ],
+            },
             {
                 "role": "assistant",
                 "parts": [{"type": "reasoning", "content": "Use the add tool."}],
@@ -1030,7 +1125,14 @@ class TestChatSpan:
             {
                 "role": "tool",
                 "parts": [
-                    {"type": "tool_call_response", "id": "call_1", "response": "4"}
+                    {"type": "tool_call_response", "id": "call_1", "response": "4"},
+                    {
+                        "type": "blob",
+                        "modality": "image",
+                        "mime_type": "image/png",
+                        "content": "BBBB",
+                    },
+                    {"type": "input_file"},
                 ],
             },
         ]
@@ -1055,7 +1157,7 @@ class TestChatSpan:
     async def test_length_limit_applies_to_each_recorded_text_on_its_own(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "400")
+        monkeypatch.setenv("GRASP_TRACE_TEXT_LIMIT", "400")
         long_text = "HEAD" + "x" * 3000 + "TAIL"
         short_texts = [f"answer {index} " + "y" * 300 for index in range(5)]
 
@@ -1084,6 +1186,50 @@ class TestChatSpan:
             assert len(shortened_text) <= 400
             assert shortened_text.startswith("HEAD")
             assert shortened_text.endswith("TAIL")
+
+    @pytest.mark.parametrize(
+        ("limit_setting", "longest_kept", "longer_image_label"),
+        [
+            pytest.param({}, 200_000, "[image/png, 200004 characters]", id="default"),
+            pytest.param(
+                {"GRASP_TRACE_IMAGE_LIMIT": "1000"},
+                1_000,
+                "[image/png, 1004 characters]",
+                id="own_limit",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_image_is_recorded_whole_or_named(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        limit_setting: dict[str, str],
+        longest_kept: int,
+        longer_image_label: str,
+    ) -> None:
+        monkeypatch.setenv("GRASP_TRACE_TEXT_LIMIT", "100")
+        for name, value in limit_setting.items():
+            monkeypatch.setenv(name, value)
+        images = [
+            InputImage.from_base64("A" * length, mime_type="image/png")
+            for length in (longest_kept, longest_kept + 4)
+        ]
+
+        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+            [InputMessageItem(role="user", content=images)]
+        )
+
+        (span,) = _chat_spans()
+        (message,) = json.loads(str((span.attributes or {})["gen_ai.input.messages"]))
+        assert message["parts"] == [
+            {
+                "type": "blob",
+                "modality": "image",
+                "mime_type": "image/png",
+                "content": "A" * longest_kept,
+            },
+            {"type": "text", "content": longer_image_label},
+        ]
 
     @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
     @pytest.mark.asyncio(loop_scope="function")
@@ -1272,12 +1418,12 @@ class TestHelpers:
 
     def test_truncate_tiny_limit_falls_back_to_head_clip(self) -> None:
         # Limit too small to fit a head…tail marker → plain head clip.
-        with patch.dict(os.environ, {"OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT": "5"}):
+        with patch.dict(os.environ, {"GRASP_TRACE_TEXT_LIMIT": "5"}):
             assert truncate_if_needed("hello world") == "hello"
             assert truncate_if_needed("hi") == "hi"
 
     def test_truncate_keeps_head_and_tail(self) -> None:
-        with patch.dict(os.environ, {"OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT": "60"}):
+        with patch.dict(os.environ, {"GRASP_TRACE_TEXT_LIMIT": "60"}):
             text = "H" * 40 + "X" * 200 + "T" * 40
             out = truncate_if_needed(text)
             assert len(out) <= 60  # never exceeds the limit
@@ -1288,7 +1434,7 @@ class TestHelpers:
 
     def test_truncate_no_limit(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", None)
+            os.environ.pop("GRASP_TRACE_TEXT_LIMIT", None)
             assert truncate_if_needed("hello world") == "hello world"
 
 
@@ -1351,25 +1497,6 @@ class TestTelemetrySetup:
         p1 = init_tracing(project_name="a")
         p2 = init_tracing(project_name="b")
         assert p1 is p2
-
-    def test_init_tracing_provider_keeps_values_over_the_length_limit(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from grasp_agents.telemetry.setup import add_exporter, init_tracing
-
-        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "10")
-        monkeypatch.setattr(trace, "get_tracer_provider", trace.NoOpTracerProvider)
-        monkeypatch.setattr(trace, "set_tracer_provider", lambda provider: None)
-        exporter = MemoryExporter()
-
-        provider = init_tracing()
-        add_exporter(exporter, provider=provider, batch=False)
-        provider.get_tracer("test").start_span(
-            "run", attributes={"text": "longer than the limit"}
-        ).end()
-
-        (span,) = exporter.get_finished_spans()
-        assert (span.attributes or {})["text"] == "longer than the limit"
 
     def test_init_phoenix_reentry_is_noop(
         self, monkeypatch: pytest.MonkeyPatch

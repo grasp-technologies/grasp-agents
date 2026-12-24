@@ -18,9 +18,9 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (  # 
 from opentelemetry.util.types import AttributeValue
 
 from . import gen_ai
-from .decorators import ATTR_LLM_SETTINGS, ATTR_SPAN_KIND, SpanKind
 from .exporters import CLOUD_PROVIDERS_NAMES, FilteringExporter
 from .setup import init_tracing
+from .tracing import ATTR_LLM_SETTINGS, ATTR_SPAN_KIND, SpanKind
 
 logger = getLogger(__name__)
 
@@ -107,8 +107,23 @@ def _to_part_text(part: gen_ai.Part) -> str:
             return f"{name}({arguments})"
         case {"type": "tool_call_response", "response": response}:
             return response
+        case {"type": "blob", "modality": modality}:
+            return f"[{modality}]"
         case _:
             return f"[{part['type']}]"
+
+
+def _split_tool_result(message: gen_ai.Message) -> list[gen_ai.Message]:
+    """
+    Split a tool result from its images: Phoenix shows nothing else of a
+    message with a tool result.
+    """
+    parts = message["parts"]
+    shown_alone = [part for part in parts if part["type"] in {"blob", "text"}]
+    others = [part for part in parts if part["type"] not in {"blob", "text"}]
+    if not shown_alone or all(part["type"] != "tool_call_response" for part in others):
+        return [message]
+    return [{**message, "parts": others}, {**message, "parts": shown_alone}]
 
 
 def _to_phoenix_span(span: ReadableSpan, project_name: str) -> ReadableSpan:
@@ -141,6 +156,11 @@ def _add_chat_attributes(attributes: dict[str, AttributeValue]) -> None:
         if messages:
             attributes[value_key] = _to_message_text(messages[-1])
             attributes[mime_type_key] = "text/plain"
+        split_messages = [
+            split for message in messages for split in _split_tool_result(message)
+        ]
+        if split_messages != messages:
+            attributes[messages_key] = json.dumps(split_messages, ensure_ascii=False)
     settings = attributes.pop(ATTR_LLM_SETTINGS, None)
     if settings is not None:
         attributes[_LLM_INVOCATION_PARAMETERS] = settings

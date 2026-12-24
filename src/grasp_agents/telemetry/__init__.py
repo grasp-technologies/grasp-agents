@@ -1,4 +1,10 @@
-from .decorators import (
+from .setup import (
+    SessionSpanProcessor,
+    add_exporter,
+    add_otlp_http_exporter,
+    init_tracing,
+)
+from .tracing import (
     ATTR_FAILED_ATTEMPTS,
     SpanKind,
     capture_run_span,
@@ -6,12 +12,6 @@ from .decorators import (
     set_run_span_attributes,
     stamp_session_attributes,
     traced,
-)
-from .setup import (
-    SessionSpanProcessor,
-    add_exporter,
-    add_otlp_http_exporter,
-    init_tracing,
 )
 
 __all__ = [
