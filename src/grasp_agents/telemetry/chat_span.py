@@ -29,7 +29,7 @@ from . import gen_ai
 from .decorators import (
     ATTR_LLM_SETTINGS,
     TRACER_NAME,
-    dump_within_length_limit,
+    dump_with_truncated_texts,
     should_send_prompts,
     truncate_if_needed,
 )
@@ -176,12 +176,12 @@ def _record_chat_content(
         return
     system_instructions, messages = gen_ai.to_input_messages(attributes["input_items"])
     if system_instructions:
-        invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = dump_within_length_limit(
+        invocation.attributes[GEN_AI_SYSTEM_INSTRUCTIONS] = dump_with_truncated_texts(
             system_instructions
         )
-    invocation.attributes[GEN_AI_INPUT_MESSAGES] = dump_within_length_limit(messages)
+    invocation.attributes[GEN_AI_INPUT_MESSAGES] = dump_with_truncated_texts(messages)
     if attributes["tools"]:
-        invocation.attributes[GEN_AI_TOOL_DEFINITIONS] = dump_within_length_limit(
+        invocation.attributes[GEN_AI_TOOL_DEFINITIONS] = dump_with_truncated_texts(
             gen_ai.to_tool_definitions(attributes["tools"].values())
         )
 
@@ -224,6 +224,6 @@ def record_chat_response(
             usage.output_tokens_details.reasoning_tokens or None
         )
     if invocation.span.is_recording() and should_send_prompts():
-        invocation.attributes[GEN_AI_OUTPUT_MESSAGES] = dump_within_length_limit(
+        invocation.attributes[GEN_AI_OUTPUT_MESSAGES] = dump_with_truncated_texts(
             gen_ai.to_output_messages(response)
         )

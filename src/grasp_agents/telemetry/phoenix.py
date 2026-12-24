@@ -76,18 +76,39 @@ def _phoenix_auth(endpoint: str) -> dict[str, str] | None:
     return {"authorization": f"Bearer {key}"}
 
 
-def _read_single_text(messages_json: AttributeValue | None) -> str | None:
+def _read_messages(messages_json: AttributeValue | None) -> list[gen_ai.Message]:
     if not isinstance(messages_json, str):
-        return None
+        return []
     try:
-        messages = json.loads(messages_json)
+        return json.loads(messages_json)
     except ValueError:
-        return None
+        return []
+
+
+def _read_single_text(messages: list[gen_ai.Message]) -> str | None:
     match messages:
         case [{"parts": [{"type": "text", "content": str() as text}]}]:
             return text
         case _:
             return None
+
+
+def _to_message_text(message: gen_ai.Message) -> str:
+    return "\n\n".join(
+        _to_part_text(part) for part in message["parts"] if part["type"] != "reasoning"
+    )
+
+
+def _to_part_text(part: gen_ai.Part) -> str:
+    match part:
+        case {"type": "text", "content": text}:
+            return text
+        case {"type": "tool_call", "name": name, "arguments": arguments}:
+            return f"{name}({arguments})"
+        case {"type": "tool_call_response", "response": response}:
+            return response
+        case _:
+            return f"[{part['type']}]"
 
 
 def _to_phoenix_span(span: ReadableSpan, project_name: str) -> ReadableSpan:
@@ -115,6 +136,11 @@ def _to_phoenix_span(span: ReadableSpan, project_name: str) -> ReadableSpan:
 
 
 def _add_chat_attributes(attributes: dict[str, AttributeValue]) -> None:
+    for messages_key, value_key, mime_type_key in _MESSAGE_AND_VALUE_KEYS:
+        messages = _read_messages(attributes.get(messages_key))
+        if messages:
+            attributes[value_key] = _to_message_text(messages[-1])
+            attributes[mime_type_key] = "text/plain"
     settings = attributes.pop(ATTR_LLM_SETTINGS, None)
     if settings is not None:
         attributes[_LLM_INVOCATION_PARAMETERS] = settings
@@ -122,7 +148,7 @@ def _add_chat_attributes(attributes: dict[str, AttributeValue]) -> None:
 
 def _add_step_attributes(attributes: dict[str, AttributeValue]) -> None:
     for messages_key, value_key, mime_type_key in _MESSAGE_AND_VALUE_KEYS:
-        text = _read_single_text(attributes.get(messages_key))
+        text = _read_single_text(_read_messages(attributes.get(messages_key)))
         if text is not None and value_key not in attributes:
             del attributes[messages_key]
             attributes[value_key] = text

@@ -12,7 +12,7 @@ from typing import Any
 from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
-from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
+from opentelemetry.sdk.trace import SpanLimits, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import (
     BatchSpanProcessor,
     SimpleSpanProcessor,
@@ -50,6 +50,10 @@ def init_tracing(project_name: str = "grasp-agents") -> TracerProvider:
     This makes grasp-agents tracing decorators emit real spans. By default
     no exporter is attached -- add one via add_exporter() or init_phoenix().
 
+    The provider does not cut attribute values: grasp-agents applies
+    ``OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`` to each text it records, and a
+    cut through the JSON of a conversation would make it unreadable.
+
     Returns the TracerProvider so callers can attach exporters/processors.
     """
     with _init_lock:
@@ -59,6 +63,7 @@ def init_tracing(project_name: str = "grasp-agents") -> TracerProvider:
 
         provider = TracerProvider(
             resource=Resource.create({SERVICE_NAME: project_name}),
+            span_limits=SpanLimits(max_span_attribute_length=SpanLimits.UNSET),
         )
         # Propagates the run's session id onto every span (see the processor).
         provider.add_span_processor(SessionSpanProcessor())

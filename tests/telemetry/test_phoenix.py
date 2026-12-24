@@ -20,6 +20,20 @@ _CONVERSATION = (
     '[{"role": "user", "parts": [{"type": "text", "content": "hi"}]}, '
     '{"role": "assistant", "parts": [{"type": "text", "content": "hello"}]}]'
 )
+_REASONING_AND_TOOL_CALL = (
+    '[{"role": "assistant", "parts": ['
+    '{"type": "reasoning", "content": "Use the tool."}, '
+    '{"type": "tool_call", "id": "call_1", "name": "add", '
+    '"arguments": "{\\"a\\": 1}"}]}]'
+)
+_TOOL_RESULT = (
+    '[{"role": "tool", "parts": '
+    '[{"type": "tool_call_response", "id": "call_1", "response": "3"}]}]'
+)
+_TEXT_AND_IMAGE = (
+    '[{"role": "user", "parts": '
+    '[{"type": "text", "content": "What is this?"}, {"type": "input_image"}]}]'
+)
 
 
 @pytest.mark.parametrize(
@@ -74,15 +88,49 @@ _CONVERSATION = (
         pytest.param(
             {
                 "gen_ai.operation.name": "chat",
-                "gen_ai.input.messages": _QUESTION,
+                "gen_ai.input.messages": _CONVERSATION,
+                "gen_ai.output.messages": _REASONING_AND_TOOL_CALL,
+            },
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": _CONVERSATION,
+                "gen_ai.output.messages": _REASONING_AND_TOOL_CALL,
+                "input.value": "hello",
+                "input.mime_type": "text/plain",
+                "output.value": 'add({"a": 1})',
+                "output.mime_type": "text/plain",
+            },
+            id="chat_last_message_and_tool_call_become_values",
+        ),
+        pytest.param(
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": _TOOL_RESULT,
                 "gen_ai.output.messages": _ANSWER,
             },
             {
                 "gen_ai.operation.name": "chat",
-                "gen_ai.input.messages": _QUESTION,
+                "gen_ai.input.messages": _TOOL_RESULT,
                 "gen_ai.output.messages": _ANSWER,
+                "input.value": "3",
+                "input.mime_type": "text/plain",
+                "output.value": "answer",
+                "output.mime_type": "text/plain",
             },
-            id="chat_unchanged",
+            id="chat_tool_result_and_answer_become_values",
+        ),
+        pytest.param(
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": _TEXT_AND_IMAGE,
+            },
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": _TEXT_AND_IMAGE,
+                "input.value": "What is this?\n\n[input_image]",
+                "input.mime_type": "text/plain",
+            },
+            id="chat_message_parts_are_joined_and_image_is_named",
         ),
         pytest.param(
             {

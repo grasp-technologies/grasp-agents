@@ -944,6 +944,16 @@ class TestChatSpan:
                 ("length",),
                 id="length",
             ),
+            pytest.param(
+                _text_response("cut").model_copy(
+                    update={
+                        "status": "incomplete",
+                        "incomplete_details": IncompleteDetails(),
+                    }
+                ),
+                ("error",),
+                id="incomplete_without_a_reason",
+            ),
         ],
     )
     @pytest.mark.asyncio(loop_scope="function")
@@ -1042,82 +1052,38 @@ class TestChatSpan:
         ]
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_messages_fit_the_length_limit_as_valid_json(
+    async def test_length_limit_applies_to_each_recorded_text_on_its_own(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "400")
         long_text = "HEAD" + "x" * 3000 + "TAIL"
+        short_texts = [f"answer {index} " + "y" * 300 for index in range(5)]
 
-        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
+        await _RecordingCloudLLM(
+            model_name="gpt-test",
+            served=_tool_call_response("add", long_text, "call_2"),
+        ).generate_response(
             [
                 InputMessageItem.from_text(long_text),
-                InputMessageItem.from_text("Short follow-up."),
+                *[_answer(short_text) for short_text in short_texts],
+                FunctionToolOutputItem(call_id="call_1", output=long_text),
             ]
         )
 
         (span,) = _chat_spans()
-        recorded = str((span.attributes or {})["gen_ai.input.messages"])
-        assert len(recorded) <= 400
-        contents = [m["parts"][0]["content"] for m in json.loads(recorded)]
-        assert len(contents) == 2
-        assert contents[0].startswith("HEAD")
-        assert contents[0].endswith("TAIL")
-        assert contents[1] == "Short follow-up."
-
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_every_message_too_long_to_fit_is_shortened(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Ten 1000-character messages fit 3000 characters only if each is cut."""
-        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "3000")
-        long_text = "HEAD" + "x" * 992 + "TAIL"
-
-        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
-            [InputMessageItem.from_text(long_text) for _ in range(10)]
-        )
-
-        (span,) = _chat_spans()
-        recorded = str((span.attributes or {})["gen_ai.input.messages"])
-        assert len(recorded) <= 3000
-        contents = [m["parts"][0]["content"] for m in json.loads(recorded)]
-        assert len(contents) == 10
-        assert all(len(content) < len(long_text) for content in contents)
-
-    @pytest.mark.asyncio(loop_scope="function")
-    async def test_middle_items_are_left_out_when_shortening_is_not_enough(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "3000")
-        answers = [_answer(f"answer {index}") for index in range(1, 100)]
-
-        await _RecordingCloudLLM(model_name="gpt-test").generate_response(
-            [InputMessageItem.from_text("question"), *answers],
-            tools={f"add_{index}": AddTool() for index in range(100)},
-        )
-
-        (span,) = _chat_spans()
         attrs = span.attributes or {}
-        recorded_messages = str(attrs["gen_ai.input.messages"])
-        assert len(recorded_messages) <= 3000
-        messages = json.loads(recorded_messages)
-        assert messages[0]["parts"][0]["content"] == "question"
-        assert messages[-1]["parts"][0]["content"] == "answer 99"
-        omitted_message_count = 100 - (len(messages) - 1)
-        omission_text = f"…[{omitted_message_count} omitted]…"
-        assert {
-            "role": "assistant",
-            "parts": [{"type": "text", "content": omission_text}],
-        } in messages
-
-        recorded_tools = str(attrs["gen_ai.tool.definitions"])
-        assert len(recorded_tools) <= 3000
-        tools = json.loads(recorded_tools)
-        assert tools[0]["name"] == tools[-1]["name"] == "add"
-        omitted_tool_count = 100 - (len(tools) - 1)
-        assert {
-            "type": "function",
-            "name": f"…[{omitted_tool_count} omitted]…",
-        } in tools
+        input_messages = json.loads(str(attrs["gen_ai.input.messages"]))
+        output_messages = json.loads(str(attrs["gen_ai.output.messages"]))
+        input_parts = [message["parts"][0] for message in input_messages]
+        assert [part.get("content") for part in input_parts[1:-1]] == short_texts
+        for shortened_text in (
+            input_parts[0]["content"],
+            input_parts[-1]["response"],
+            output_messages[0]["parts"][0]["arguments"],
+        ):
+            assert len(shortened_text) <= 400
+            assert shortened_text.startswith("HEAD")
+            assert shortened_text.endswith("TAIL")
 
     @pytest.mark.parametrize("stream", [False, True], ids=["response", "stream"])
     @pytest.mark.asyncio(loop_scope="function")
@@ -1385,6 +1351,25 @@ class TestTelemetrySetup:
         p1 = init_tracing(project_name="a")
         p2 = init_tracing(project_name="b")
         assert p1 is p2
+
+    def test_init_tracing_provider_keeps_values_over_the_length_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from grasp_agents.telemetry.setup import add_exporter, init_tracing
+
+        monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "10")
+        monkeypatch.setattr(trace, "get_tracer_provider", trace.NoOpTracerProvider)
+        monkeypatch.setattr(trace, "set_tracer_provider", lambda provider: None)
+        exporter = MemoryExporter()
+
+        provider = init_tracing()
+        add_exporter(exporter, provider=provider, batch=False)
+        provider.get_tracer("test").start_span(
+            "run", attributes={"text": "longer than the limit"}
+        ).end()
+
+        (span,) = exporter.get_finished_spans()
+        assert (span.attributes or {})["text"] == "longer than the limit"
 
     def test_init_phoenix_reentry_is_noop(
         self, monkeypatch: pytest.MonkeyPatch

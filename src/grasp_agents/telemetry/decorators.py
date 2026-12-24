@@ -11,7 +11,7 @@ import inspect
 import json
 import os
 import re
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from enum import StrEnum
 from functools import wraps
@@ -77,9 +77,6 @@ _OPERATION_BY_KIND = {
     SpanKind.TOOL: gen_ai.EXECUTE_TOOL,
 }
 _TOOL_FRAMEWORK_KWARGS = frozenset({"ctx", "exec_id", "progress_callback", "agent_ctx"})
-_SHORTENABLE_TEXT_KEYS = ("content", "arguments", "response")
-_MIN_SHORTENED_TEXT_LENGTH = 200
-_MAX_OMISSION_MARKER_LENGTH = 100
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -114,24 +111,15 @@ def _to_plain(obj: Any, exclude_fields: set[str] | None = None) -> Any:
     return obj
 
 
-def _read_attribute_length_limit() -> int | None:
+def truncate_if_needed(text: str) -> str:
     limit_str = os.getenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT")
     if not limit_str:
-        return None
+        return text
     try:
         limit = int(limit_str)
     except ValueError:
-        return None
-    return limit if limit > 0 else None
-
-
-def truncate_if_needed(json_str: str) -> str:
-    limit = _read_attribute_length_limit()
-    return json_str if limit is None else _shorten_middle(json_str, limit)
-
-
-def _shorten_middle(text: str, limit: int) -> str:
-    if len(text) <= limit:
+        return text
+    if limit <= 0 or len(text) <= limit:
         return text
     # Keep the head AND tail, dropping the middle: the start and end of a
     # prompt/response carry the most signal (the bulk is usually repetitive
@@ -150,60 +138,21 @@ def _shorten_middle(text: str, limit: int) -> str:
     return (text[:head] + marker + text[len(text) - tail :])[:limit]
 
 
-def dump_within_length_limit(items: list[dict[str, Any]]) -> str:
-    dumped = json.dumps(items, ensure_ascii=False)
-    limit = _read_attribute_length_limit()
-    if limit is None or len(dumped) <= limit:
-        return dumped
-    _shorten_longest_texts(items, len(dumped) - limit)
-    dumped = json.dumps(items, ensure_ascii=False)
-    if len(dumped) <= limit:
-        return dumped
-    return json.dumps(_omit_middle_items(items, limit), ensure_ascii=False)
+def dump_with_truncated_texts(value: Any) -> str:
+    return json.dumps(_truncate_texts(value), ensure_ascii=False)
 
 
-def _shorten_longest_texts(items: list[dict[str, Any]], excess_length: int) -> None:
-    text_fields = sorted(
-        _iter_shortenable_text_fields(items),
-        key=lambda field: len(field[0][field[1]]),
-        reverse=True,
-    )
-    for part, key in text_fields:
-        if excess_length <= 0:
-            return
-        text = part[key]
-        target = max(len(text) - excess_length, _MIN_SHORTENED_TEXT_LENGTH)
-        part[key] = _shorten_middle(text, target)
-        excess_length -= _measure_json_length(text) - _measure_json_length(part[key])
-
-
-def _omit_middle_items(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    item_lengths = [_measure_json_length(item) + len(", ") for item in items]
-    excess_length = sum(item_lengths) + _MAX_OMISSION_MARKER_LENGTH - limit
-    start = end = len(items) // 2
-    while excess_length > 0 and end - start < len(items):
-        if start > len(items) - end:
-            start -= 1
-            excess_length -= item_lengths[start]
-        else:
-            excess_length -= item_lengths[end]
-            end += 1
-    marker = gen_ai.build_omission_marker(items[start:end])
-    return [*items[:start], marker, *items[end:]]
-
-
-def _measure_json_length(value: Any) -> int:
-    return len(json.dumps(value, ensure_ascii=False))
-
-
-def _iter_shortenable_text_fields(
-    items: Sequence[dict[str, Any]],
-) -> Iterator[tuple[dict[str, Any], str]]:
-    for item in items:
-        for part in item.get("parts", [item]):
-            for key in _SHORTENABLE_TEXT_KEYS:
-                if isinstance(part.get(key), str):
-                    yield part, key
+def _truncate_texts(value: Any) -> Any:
+    if isinstance(value, str):
+        return truncate_if_needed(value)
+    if isinstance(value, list):
+        return [_truncate_texts(item) for item in cast("list[Any]", value)]
+    if isinstance(value, dict):
+        return {
+            key: _truncate_texts(item)
+            for key, item in cast("dict[str, Any]", value).items()
+        }
+    return value
 
 
 def should_send_prompts() -> bool:
@@ -533,7 +482,7 @@ def _handle_span_input(
                 text = _to_text(run_input, exclude_fields)
             span.set_attribute(
                 GEN_AI_INPUT_MESSAGES,
-                dump_within_length_limit(gen_ai.to_text_messages("user", text)),
+                dump_with_truncated_texts(gen_ai.to_text_messages("user", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps
@@ -564,7 +513,7 @@ def _handle_span_output(
                 text = _to_text(read_output(res))
             span.set_attribute(
                 GEN_AI_OUTPUT_MESSAGES,
-                dump_within_length_limit(gen_ai.to_text_messages("assistant", text)),
+                dump_with_truncated_texts(gen_ai.to_text_messages("assistant", text)),
             )
     except (TypeError, ValueError, RecursionError) as e:
         # Telemetry serialization must never fail the traced call. json.dumps

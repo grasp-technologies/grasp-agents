@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
@@ -79,9 +79,9 @@ def to_tool_definitions(
 def map_finish_reason(response: Response) -> str:
     if response.status == "incomplete":
         details = response.incomplete_details
-        if details is not None and details.reason == "content_filter":
-            return "content_filter"
-        return "length"
+        if details is None or details.reason is None:
+            return "error"
+        return "length" if details.reason == "max_output_tokens" else "content_filter"
     return "tool_call" if response.tool_call_items else "stop"
 
 
@@ -115,17 +115,6 @@ def to_output_messages(response: Response) -> list[Message]:
 
 def to_text_messages(role: str, text: str) -> list[Message]:
     return [{"role": role, "parts": [{"type": "text", "content": text}]}]
-
-
-def build_omission_marker(omitted_items: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    text = f"…[{len(omitted_items)} omitted]…"
-    match omitted_items[0]:
-        case {"role": str() as role}:
-            return to_text_messages(role, text)[0]
-        case {"type": "function"}:
-            return {"type": "function", "name": text}
-        case _:
-            return {"type": "text", "content": text}
 
 
 def _read_role(item: InputItem | OutputItem) -> str:

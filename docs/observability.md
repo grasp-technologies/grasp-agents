@@ -57,7 +57,9 @@ init_phoenix(project_name="my-app")   # needs TELEMETRY_COLLECTOR_HTTP_ENDPOINT
     message to `input.value` / `output.value` (`text/plain`), which Phoenix
     shows as the span's input and output and in Sessions. It copies a tool's
     `gen_ai.tool.call.arguments` to `input.value`, and marks workflow and task
-    spans `CHAIN`. On `chat` spans it moves `grasp.llm.settings` to
+    spans `CHAIN`. On `chat` spans it copies the text of the last input message
+    to `input.value` and of the answer to `output.value`, without reasoning and
+    with a tool call as `name(arguments)`, and moves `grasp.llm.settings` to
     `llm.invocation_parameters`; Phoenix converts the `gen_ai.*` names itself.
   - The filter drops cloud metadata requests.
   - It installs no provider SDK instrumentors: grasp-agents writes the `chat`
@@ -120,8 +122,8 @@ JSON keeps non-ASCII text as written.
 {model}` span (kind `CLIENT`) under the step that made it, written with the
 `TelemetryHandler` of `opentelemetry-util-genai`. Its message-content setting
 (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`) is not used: grasp-agents
-writes the messages itself under `GRASP_TRACE_CONTENT`, so long and non-ASCII
-messages stay valid JSON within the length limit.
+writes the messages itself under `GRASP_TRACE_CONTENT`, so the length limit
+counts per text and long and non-ASCII messages stay valid JSON.
 
 `LLM` writes the span, so every subclass is traced, your own included. The span
 includes the time a call waits for the LLM's `rate_limiter`.
@@ -153,7 +155,7 @@ class LocalLLM(LLM):
 | `gen_ai.output.type` | `json` when the call sends an output schema to the provider (`apply_output_schema_via_provider=True`) |
 | `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk` | on streamed calls: `true`, and the seconds until the first event |
 | `grasp.llm.settings` | the request's sampling, length, reasoning, output format, caching and service settings as JSON, plus `tool_choice` and, when sent to the provider, the output schema's JSON schema. Settings that can carry credentials, a person's identity or free text (`extra_headers`, `extra_body`, `metadata`, `user`, ...) and settings grasp-agents does not know are left out. Recorded even when `GRASP_TRACE_CONTENT` is `false` |
-| `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response |
+| `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | from the response; the finish reason is `stop`, `tool_call`, `length`, `content_filter`, or `error` when the provider ended the answer for another reason |
 | `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | token usage; zero counts are left out |
 | `gen_ai.system_instructions`, `gen_ai.input.messages`, `gen_ai.output.messages` | the request and the answer in the conventions' message format (content capture). Images and files are named, not copied |
 | `gen_ai.tool.definitions` | the tools offered to the model: name, description and parameter schema (content capture) |
@@ -189,7 +191,7 @@ settings cascade to children.
 |---|---|
 | `TELEMETRY_COLLECTOR_HTTP_ENDPOINT` | Phoenix collector URL for `init_phoenix` |
 | `GRASP_TRACE_CONTENT` | `false` stops recording inputs, outputs and messages on spans; default `true` |
-| `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` | fit recorded content within this many characters: messages and tool definitions stay valid JSON, losing the middle of their longest texts, then whole items from the middle of the list (`…[N omitted]…` stands in their place); other values keep their head and tail |
+| `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` | the most characters kept of one recorded text: a longer message content, tool argument or tool result keeps its head and tail. Each text counts on its own, so a long conversation keeps all its messages. The SDK would apply the limit to the whole conversation; `init_tracing` turns that off, and a provider you build needs `span_limits=SpanLimits(max_span_attribute_length=SpanLimits.UNSET)` |
 | `GRASP_SESSION_ID_ATTRIBUTES` | span attribute keys for the session id |
 
 ## Logging
