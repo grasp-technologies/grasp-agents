@@ -208,6 +208,8 @@ async with env:                       # creates the sandbox; kills it on exit
 - `bwrap` (Linux) is not implemented, and `auto` on Linux raises when `bwrap` is installed. Use `srt` or `none` there.
 - `NetworkPolicy.LOOPBACK` is accepted only by `none`, which does not enforce it.
 - Seatbelt cannot express per-domain egress; use `srt`.
+- On Linux, `srt` hosts no kernels (see [Notebooks](notebooks.md#setup)); run Python scripts through the shell.
+- On Linux, `srt` keeps a single file in `allowed_roots` read-only for commands when the file lies inside an `allow_read` folder; the file tools can still write it. A folder there is writable for both.
 - Only E2B offers filesystem snapshots; there is no local snapshot backend.
 - An E2B `restore()` loses persistent shell state; kernel state survives only when a rollback re-attaches the context its snapshot kept.
 - On E2B, a command timeout or a `KillTask` kills the shell running the command, and processes it started may keep running in the sandbox. The local backend kills the command's whole process group.

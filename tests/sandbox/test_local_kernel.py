@@ -30,10 +30,13 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
-# A 1x1 transparent PNG — lets us assert image capture without matplotlib.
-_PNG_B64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+_NEEDS_SRT_KERNELS = pytest.mark.skipif(
+    shutil.which("srt") is None or sys.platform == "linux",
+    reason="needs srt, which hosts no kernels on Linux",
 )
+
+# A 1x1 transparent PNG — lets us assert image capture without matplotlib.
+_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
 
 async def _open(tmp_path: Path) -> KernelSession:
@@ -213,7 +216,7 @@ async def test_kernel_under_seatbelt(tmp_path: Path) -> None:
         await kernel.close()
 
 
-@pytest.mark.skipif(shutil.which("srt") is None, reason="srt not installed")
+@_NEEDS_SRT_KERNELS
 async def test_kernel_under_srt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -243,7 +246,7 @@ async def test_kernel_under_srt(
         await kernel.close()
 
 
-@pytest.mark.skipif(shutil.which("srt") is None, reason="srt not installed")
+@_NEEDS_SRT_KERNELS
 async def test_provisioned_kernel_first_launch_succeeds_under_srt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -100,18 +100,16 @@ def test_provision_reuses_existing_venv(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A venv already at the location is reused (logged), never recreated.
-    interp = tmp_path / ".venv" / "bin" / "python"
-    interp.parent.mkdir(parents=True)
-    interp.write_text("#!/bin/sh\n")  # stand-in interpreter file
-    interp.chmod(0o755)
+    interpreter = tmp_path / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\n")  # stand-in interpreter file
+    interpreter.chmod(0o755)
 
-    with caplog.at_level(
-        logging.INFO, logger="grasp_agents.sandbox.local.environment"
-    ):
+    with caplog.at_level(logging.INFO, logger="grasp_agents.sandbox.local.environment"):
         local_environment(allowed_roots=[tmp_path], provision=True)  # no packages
 
     assert any("reusing the existing venv" in r.getMessage() for r in caplog.records)
-    assert interp.read_text() == "#!/bin/sh\n"  # untouched — not recreated
+    assert interpreter.read_text() == "#!/bin/sh\n"  # untouched — not recreated
 
 
 @pytest.mark.integration
@@ -157,7 +155,10 @@ def test_provision_always_makes_a_dedicated_venv(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.skipif(shutil.which("srt") is None, reason="srt not installed")
+@pytest.mark.skipif(
+    shutil.which("srt") is None or sys.platform == "linux",
+    reason="needs srt, which hosts no kernels on Linux",
+)
 async def test_configured_interpreter_runs_under_srt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
