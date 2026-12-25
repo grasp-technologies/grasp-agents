@@ -17,6 +17,7 @@ pytest.importorskip("textual")
 from typing import Any
 
 from grasp_agents.agent.llm_agent import LLMAgent
+from grasp_agents.context.system_reminder import wrap_in_system_reminder
 from grasp_agents.durability import (
     AgentCheckpoint,
     InMemoryCheckpointStore,
@@ -183,8 +184,12 @@ async def test_running_task_pane_stays_open_and_routed(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_prefills_queue_strip_from_pending_human_mail() -> None:
     ctx, _store = _make_ctx()
-    human = TeamMessage.from_text(
-        sender="user", to="lead", text="queued question", priority=CONTROL_PRIORITY
+    note = wrap_in_system_reminder("The report is open.", subject="viewer")
+    human = TeamMessage.from_input(
+        sender="user",
+        to="lead",
+        chat_inputs=["queued question", note],
+        priority=CONTROL_PRIORITY,
     )
     peer = TeamMessage.from_text(sender="writer", to="lead", text="peer note")
     await ctx.transport.post(human)
@@ -193,5 +198,5 @@ async def test_prefills_queue_strip_from_pending_human_mail() -> None:
     app = GraspAgentsApp(on_post=_noop_post, agents=["lead"], ctx=ctx)
     async with app.run_test() as pilot:
         await pilot.pause()
-        # Only the human's still-pending mail is listed as queued.
+        # Only the human's still-pending mail is listed as queued, by its text.
         assert [label for _, label in app._ga_queued] == ["queued question"]
