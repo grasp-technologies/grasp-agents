@@ -70,6 +70,16 @@ def _add_loaded_tools(
     return {**(tools or {}), **loaded}
 
 
+def _as_kwargs(
+    deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None,
+) -> dict[str, Any]:
+    """
+    ``deferred_tools`` as a keyword argument when there are any, so that a subclass
+    can override a method that takes them without knowing of them.
+    """
+    return {"deferred_tools": deferred_tools} if deferred_tools else {}
+
+
 async def _aclose(stream: AsyncIterator[Any]) -> None:
     """Close an abandoned attempt's stream now rather than at garbage collection."""
     aclose = getattr(stream, "aclose", None)
@@ -395,8 +405,8 @@ class LLM(ABC):
                 self._validate_response(
                     response,
                     tools=callable_tools,
-                    deferred_tools=deferred_tools,
                     output_schema=output_schema,
+                    **_as_kwargs(deferred_tools),
                 )
                 return response
 
@@ -455,8 +465,8 @@ class LLM(ABC):
                         self._validate_response(
                             attempt_response,
                             tools=callable_tools,
-                            deferred_tools=deferred_tools,
                             output_schema=output_schema,
+                            **_as_kwargs(deferred_tools),
                         )
                     yield event
                     last_seq = event.sequence_number
@@ -556,7 +566,7 @@ class LLM(ABC):
         self._warn_refusal(response)
 
         if tools is not None:
-            self._validate_tool_calls(response, tools, deferred_tools)
+            self._validate_tool_calls(response, tools, **_as_kwargs(deferred_tools))
 
         if output_schema is not None and not response.tool_call_items:
             try:

@@ -123,6 +123,44 @@ async def test_only_calls_to_callable_tools_are_validated(native: bool) -> None:
         await _ask(llm, LOAD)
 
 
+@dataclass(frozen=True)
+class _OwnValidationLLM(MockLLM):
+    """Overrides the validation methods without taking ``deferred_tools``."""
+
+    def _validate_response(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self,
+        response: Response,
+        *,
+        tools: Mapping[str, BaseTool[Any, Any, Any]] | None = None,
+        output_schema: Any | None = None,
+    ) -> None:
+        super()._validate_response(response, tools=tools, output_schema=output_schema)
+
+    def _validate_tool_calls(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, response: Response, tools: Mapping[str, BaseTool[Any, Any, Any]]
+    ) -> None:
+        super()._validate_tool_calls(response, tools)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_validation_overrides_need_not_know_of_deferred_tools(
+    stream: bool,
+) -> None:
+    llm = _OwnValidationLLM(
+        responses_queue=[_tool_call_response("add", '{"a": 2, "b": 3}', "c1")]
+    )
+    params: dict[str, Any] = {"tools": {"add": ADD}}
+
+    if stream:
+        async for _ in llm.generate_response_stream([ASK], **params):
+            pass
+    else:
+        await llm.generate_response([ASK], **params)
+
+    assert llm.call_count == 1
+
+
 @pytest.mark.asyncio
 async def test_each_member_of_a_fallback_loads_tools_its_own_way() -> None:
     primary = _ToolsLLM(
