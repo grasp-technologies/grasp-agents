@@ -254,6 +254,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         on_interrupt: Callable[[], Awaitable[bool]] | None = None,
         on_rollback: Callable[[int], Awaitable[None]] | None = None,
         on_open_link: Callable[[str], Awaitable[None]] | None = None,
+        filter_event: Callable[[Event[Any]], Event[Any] | None] | None = None,
         main_agent: str | None = None,
         agents: Sequence[str | Processor[Any, Any, Any]] | None = None,
         ctx: SessionContext[Any] | None = None,
@@ -297,6 +298,8 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_on_rollback = on_rollback
         # Opens a clicked link; without it, web links open in the browser.
         self._ga_on_open_link = on_open_link
+        # What is shown of an event, live or restored; None leaves it out.
+        self._ga_filter_event = filter_event
         self._ga_main = main_agent
         # Skill palette (interactive mode only): typing "/" opens a filtered
         # picker; selecting one unwraps the skill into a user-message turn. The
@@ -819,6 +822,11 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await store.resolve(pending.session_key, pending.call_id, decision)
 
     async def _feed(self, event: Event[Any]) -> None:
+        if self._ga_filter_event is not None:
+            shown = self._ga_filter_event(event)
+            if shown is None:
+                return
+            event = shown
         self._record_edge(event)
         owner = self._owner(event)
         pane = await self._ensure(owner)
@@ -1721,6 +1729,7 @@ def run_tui_interactive(
     on_interrupt: Callable[[], Awaitable[bool]] | None = None,
     on_rollback: Callable[[int], Awaitable[None]] | None = None,
     on_open_link: Callable[[str], Awaitable[None]] | None = None,
+    filter_event: Callable[[Event[Any]], Event[Any] | None] | None = None,
     main_agent: str | None = None,
     agents: Sequence[str | Processor[Any, Any, Any]] | None = None,
     ctx: SessionContext[Any] | None = None,
@@ -1772,6 +1781,10 @@ def run_tui_interactive(
     coroutine ``(url) -> None``, to open links your own way instead, e.g. ones in
     a scheme of your application (``[the note](notes:42)``). It gets every link.
 
+    ``filter_event`` decides what the user sees of each event, restored history
+    included. It returns the event to show, changed if need be, or ``None`` to
+    leave it out.
+
     ``agents`` pre-creates a pane per listed member at launch (idle status), so
     a team resuming a persisted session shows its whole roster before anyone
     speaks. Entries may be names or the member objects themselves — pass the
@@ -1819,6 +1832,7 @@ def run_tui_interactive(
         on_interrupt=on_interrupt,
         on_rollback=on_rollback,
         on_open_link=on_open_link,
+        filter_event=filter_event,
         main_agent=main_agent,
         agents=agents,
         ctx=ctx,
