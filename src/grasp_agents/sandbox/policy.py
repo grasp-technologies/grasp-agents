@@ -81,7 +81,9 @@ class SandboxPolicy:
     - ``allowed_roots`` — the read+write workspace (an allowlist). This **is**
       the write allowlist (srt's ``allowWrite``); there is no separate
       ``allow_write`` field.
-    - ``readonly_roots`` — readable but not writable additions.
+    - ``readonly_roots`` — readable but not writable additions. Where one of
+      them and an allowed root lie inside each other, the inner one decides
+      about writes.
     - ``deny_read`` / ``allow_read`` — carve unreadable regions out of the
       readable space; ``allow_read`` re-allows within them (**allow wins**).
     - ``deny_write`` — carve write-protected regions out of ``allowed_roots``
@@ -137,6 +139,20 @@ class SandboxPolicy:
     # local.kernel.DEFAULT_KERNEL_STARTUP_TIMEOUT (a cold confined launch needs
     # headroom over a tight 60s).
     kernel_startup_timeout: float = 120.0
+
+    @property
+    def write_denies(self) -> tuple[Path, ...]:
+        """
+        What an OS profile that opens ``allowed_roots`` for writes has to deny:
+        ``deny_write``, and the read-only roots inside an allowed one.
+        """
+        writable = [root.expanduser().resolve() for root in self.allowed_roots]
+        protected = [
+            root
+            for root in self.readonly_roots
+            if any(root.expanduser().resolve().is_relative_to(w) for w in writable)
+        ]
+        return (*self.deny_write, *protected)
 
 
 __all__ = ["NetworkPolicy", "SandboxPolicy"]

@@ -125,6 +125,21 @@ async def test_backend_readonly_roots_param(tmp_path: Path) -> None:
     await backend.validate_path(ro, must_exist=True, access="read")
 
 
+async def test_the_inner_of_two_nested_roots_decides_about_writes(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    work, vendored = project / "work", project / "work" / "vendored"
+    backend = LocalFileBackend(allowed_roots=[work], readonly_roots=[project, vendored])
+
+    await backend.validate_path(work / "a.txt", must_exist=False, access="write")
+    for folder in (project, vendored):
+        with pytest.raises(PathAccessError, match="read-only root"):
+            await backend.validate_path(
+                folder / "a.txt", must_exist=False, access="write"
+            )
+
+
 async def test_environment_is_async_context_manager(tmp_path: Path) -> None:
     env = local_environment(allowed_roots=[tmp_path])
     async with env as entered:

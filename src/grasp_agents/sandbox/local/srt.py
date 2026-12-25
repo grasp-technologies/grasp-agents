@@ -112,7 +112,7 @@ def build_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
             "denyRead": [*_resolved(policy.deny_read), *remounted],
             "allowRead": [*allow_read, *remounted],
             "allowWrite": writable,
-            "denyWrite": _resolved(policy.deny_write),
+            "denyWrite": _resolved(policy.write_denies),
         },
     }
 

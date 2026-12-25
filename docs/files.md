@@ -96,7 +96,7 @@ Replacements preserve the file's conventions. If the matched region uses curly q
 1. Blocked device paths (`/dev/zero`, `/dev/stdin`, …).
 2. Containment under `allowed_roots` (after `~` expansion and symlink resolution).
 3. The sensitive-path deny list: system paths always (`/etc/`, `/boot/`, Docker sockets, …); credential dotfiles (`.ssh/`, `.aws/`, `.gnupg/`, `.kube/`, `.docker/`, `.env*`, `.netrc`, `.pypirc`) unless `include_dotfiles=False`.
-4. `deny_read` / `allow_read` / `deny_write` carve-outs; `readonly_roots` are readable and write-denied.
+4. `deny_read` / `allow_read` / `deny_write` carve-outs; `readonly_roots` are readable and write-denied, except for an allowed root inside one.
 
 A per-session opt-in bypasses the dotfile list for one path: `agent.agent_ctx.file_edit_state.add_dotfile_override(resolved_path)`. System paths cannot be overridden.
 

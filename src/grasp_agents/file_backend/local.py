@@ -82,9 +82,9 @@ class LocalFileBackend(FileBackend):
         allowed_roots: Directories the backend will accept paths under.
             Defaults to ``[Path.cwd()]``.
         readonly_roots: Additional readable directories with writes denied
-            (``validate_path(access="write")`` refuses paths under them).
-            Equivalent to listing them in both ``allowed_roots`` and
-            ``deny_write``.
+            (``validate_path(access="write")`` refuses paths under them). Where
+            one of them and an allowed root lie inside each other, the inner one
+            decides.
         include_dotfiles: If True (default), the sensitive-path deny list
             adds common credential-dotfile patterns (``.env``, ``~/.ssh``,
             etc.) on top of the system-path baseline.
@@ -109,10 +109,11 @@ class LocalFileBackend(FileBackend):
             roots = [Path(r) for r in allowed_roots]
         ro = [Path(r) for r in readonly_roots or []]
         self._allowed_roots: list[Path] = [*roots, *ro]
+        self._readonly_roots = self._resolve_carveouts([*ro])
         self._include_dotfiles = include_dotfiles
         self._deny_read = self._resolve_carveouts(deny_read)
         self._allow_read = self._resolve_carveouts(allow_read)
-        self._deny_write = self._resolve_carveouts([*(deny_write or []), *ro])
+        self._deny_write = self._resolve_carveouts(deny_write)
 
     @staticmethod
     def _resolve_carveouts(paths: list[Path | str] | None) -> tuple[Path, ...]:
@@ -162,8 +163,18 @@ class LocalFileBackend(FileBackend):
         )
         if access_err is not None:
             raise PathAccessError(access_err)
+        if access == "write" and self._is_readonly(resolved):
+            raise PathAccessError(
+                f"Refusing to write {resolved}: under a read-only root."
+            )
 
         return resolved
+
+    def _is_readonly(self, resolved: Path) -> bool:
+        roots = self._resolve_carveouts([*self._allowed_roots])
+        holding = [root for root in roots if resolved.is_relative_to(root)]
+        innermost = max(holding, key=lambda root: len(root.parts), default=None)
+        return innermost in self._readonly_roots
 
     async def stat(self, path: Path) -> FileStat:
         st = await asyncio.to_thread(path.stat)
