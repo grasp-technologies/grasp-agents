@@ -75,9 +75,10 @@ and overrides the loop's tool choice.
 its output) or `RaiseToolException(exception=...)` (abort the whole batch).
 Decisions from all hooks are merged per call; the most restrictive wins
 (raise > reject > allow), ties go to the later hook. A missing key means allow.
-`AgentLoop.on_before_tool` enforces this. A call to a
-[deferred tool](deferred-tools.md) that is not loaded never runs, so the hooks
-don't get it. Approvals are built on this hook; see [Agent loop](agent-loop.md).
+`AgentLoop.on_before_tool` enforces this. The hooks don't get calls that can't
+run: those whose arguments failed validation, and those to a
+[deferred tool](deferred-tools.md) that is not loaded. Approvals are built on this
+hook; see [Agent loop](agent-loop.md).
 
 **View projectors** run as a pipeline over the transcript log each turn; each
 receives the previous one's output. The result is never persisted. A
