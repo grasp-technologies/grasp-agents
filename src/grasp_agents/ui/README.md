@@ -66,6 +66,12 @@ per-generation usage/cost lines and streaming partials of an in-flight turn.
 `run_tui*` start the app's own event loop, so call them at module top level (not
 inside `asyncio.run`).
 
+**Links.** Hovering over a link in a message or a tool result shows its address.
+A click opens a web link in the browser. To open links your own way, pass
+`on_open_link=`, a coroutine that gets the URL of every clicked link. Agents can
+then link to things in your application, in a scheme of your own
+(`[the note](notes:42)`). An error it raises is shown as a notification.
+
 Keys: `q` quit · `f` toggle follow-latest · `esc` interrupt the running turn ·
 click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command palette (theme
 switch).
@@ -194,6 +200,7 @@ uv run pytest tests/tui/test_snapshot.py --snapshot-update    # refresh SVG base
 - `test_app.py` / `test_interactive.py` — headless `App.run_test()` pilots:
   assert the panes / subagent nesting / status / pane-switching and the
   interactive input→run flow, all from fixed event streams.
+- `test_links.py` — clicking links, with a real mouse click on the rendered text.
 - `test_notebook.py` — the inline renderer + SVG screenshot helpers.
 - `test_snapshot.py` — `pytest-textual-snapshot` renders the whole screen to a
   committed SVG and auto-diffs it, so visual regressions fail CI without anyone
