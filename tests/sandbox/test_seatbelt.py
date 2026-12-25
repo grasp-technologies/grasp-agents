@@ -194,6 +194,18 @@ async def test_user_carveouts_in_profile(tmp_path: Path) -> None:
     )
 
 
+async def test_a_readonly_root_inside_a_writable_one_is_denied(tmp_path: Path) -> None:
+    work, vendored = tmp_path / "project" / "work", tmp_path / "project/work/vendored"
+    profile, defines = build_seatbelt_profile(
+        SandboxPolicy(
+            allowed_roots=(work,), readonly_roots=(tmp_path / "project", vendored)
+        )
+    )
+    assert '(deny file-write* (subpath (param "DW_0")))' in profile
+    assert defines["DW_0"] == str(vendored)
+    assert "DW_1" not in defines
+
+
 async def test_seatbelt_argv_shape(tmp_path: Path) -> None:
     profile, defines = _profile(tmp_path)
     argv = seatbelt_argv(profile, defines, ("/bin/sh", "-c", "echo hi"))

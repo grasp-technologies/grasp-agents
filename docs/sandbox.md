@@ -72,7 +72,7 @@ async with env:
 | Field | Meaning |
 |---|---|
 | `allowed_roots` | The read+write workspace; also the write allowlist. The first root is the default working directory. |
-| `readonly_roots` | Readable, not writable. |
+| `readonly_roots` | Readable, not writable. Where a read-only root and an allowed one lie inside each other, the inner one decides. |
 | `deny_read` / `allow_read` | Carve unreadable regions; `allow_read` re-allows within them (**allow wins**). |
 | `deny_write` | Carve write-protected regions out of `allowed_roots` (**deny wins**; no carve-back). |
 | `include_dotfile_denylist`, `dotfile_overrides` | Credential deny set (`.ssh`, `.aws`, `.env`, …) and explicit opt-ins. |
@@ -83,7 +83,7 @@ async with env:
 ### Two planes
 
 - **Tool plane.** File tools call `FileBackend.validate_path(path, access="read" | "write")`: containment in the roots, sensitive paths, carve-outs. File tools are confined to `allowed_roots` + `readonly_roots` for reads too.
-- **OS plane.** Local confinements generate an OS profile from the same fields: a Seatbelt profile or `srt` settings. Subprocesses get broad reads minus `deny_read` (OS-level read allowlisting would break ordinary tooling), and writes only to `allowed_roots` and scratch temp. Credential and system denies are emitted after every allow, so they always win.
+- **OS plane.** Local confinements generate an OS profile from the same fields: a Seatbelt profile or `srt` settings. Subprocesses get broad reads minus `deny_read` (OS-level read allowlisting would break ordinary tooling), and writes only to `allowed_roots`, minus `deny_write` and the read-only roots inside them, and to scratch temp. Credential and system denies are emitted after every allow, so they always win.
 
 A path is confined on a surface only if that surface's plane enforces it. Under `none` only the tool plane exists.
 

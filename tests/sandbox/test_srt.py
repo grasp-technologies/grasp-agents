@@ -109,6 +109,23 @@ async def test_settings_carveouts_and_denied_domains(tmp_path: Path) -> None:
     }
 
 
+async def test_settings_protect_a_readonly_root_inside_a_writable_one(
+    tmp_path: Path,
+) -> None:
+    work, vendored = tmp_path / "project" / "work", tmp_path / "project/work/vendored"
+    settings = build_srt_settings(
+        SandboxPolicy(
+            allowed_roots=(work,), readonly_roots=(tmp_path / "project", vendored)
+        )
+    )
+    assert settings["filesystem"] == {
+        "denyRead": [],
+        "allowRead": [],
+        "allowWrite": [str(work)],
+        "denyWrite": [str(vendored)],
+    }
+
+
 async def test_settings_remount_a_root_inside_a_reopened_folder(tmp_path: Path) -> None:
     project, elsewhere = tmp_path / "home" / "project", tmp_path / "elsewhere"
     settings = build_srt_settings(
@@ -209,6 +226,25 @@ async def test_a_root_inside_a_reopened_folder_stays_writable(tmp_path: Path) ->
     assert overwrite.returncode != 0
     assert private.returncode != 0
     assert (work / "out.txt").read_text() == "done\n"
+
+
+@pytest.mark.skipif(not _SRT_CAN_RUN, reason="srt cannot apply/run here")
+async def test_a_readonly_root_inside_a_writable_one_is_protected(
+    tmp_path: Path,
+) -> None:
+    vendored = tmp_path / "vendored"
+    vendored.mkdir()
+    env = local_environment(
+        allowed_roots=[tmp_path], readonly_roots=[vendored], confinement="srt"
+    )
+
+    async with env:
+        write = await env.exec_backend.execute("echo done > out.txt")
+        overwrite = await env.exec_backend.execute("echo done > vendored/out.txt")
+
+    assert write.returncode == 0
+    assert overwrite.returncode != 0
+    assert not (vendored / "out.txt").exists()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="srt hosts kernels elsewhere")
