@@ -354,6 +354,44 @@ class TestLoadSkillTool:
         assert "UPDATED BODY" in second
         assert "ORIGINAL BODY" not in second
 
+    @pytest.mark.asyncio
+    async def test_reads_a_file_the_instructions_refer_to(self, tmp_path: Path) -> None:
+        folder = _write_skill(tmp_path, "alpha", "x", body="See `forms/a.md`.").parent
+        (folder / "forms").mkdir()
+        (folder / "forms/a.md").write_text("FORM A costs $PRICE", encoding="utf-8")
+        ctx: SessionContext[_State] = SessionContext(
+            state=_State(), skills=SkillRegistry.from_path(tmp_path)
+        )
+        result = await load_skill(name="alpha", file="forms/a.md", ctx=ctx)
+        assert result == "FORM A costs $PRICE"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("file", ["forms/b.md", "../secret.md", "forms"])
+    async def test_names_a_skills_files_when_the_file_is_none_of_them(
+        self, tmp_path: Path, file: str
+    ) -> None:
+        folder = _write_skill(tmp_path / "skills", "alpha", "x").parent
+        (folder / "forms").mkdir()
+        (folder / "forms/a.md").write_text("FORM A", encoding="utf-8")
+        (tmp_path / "skills/secret.md").write_text("SECRET", encoding="utf-8")
+        ctx: SessionContext[_State] = SessionContext(
+            state=_State(), skills=SkillRegistry.from_path(tmp_path / "skills")
+        )
+        result = await load_skill(name="alpha", file=file, ctx=ctx)
+        assert isinstance(result, ToolErrorInfo)
+        assert f"has no file {file!r}. Its files: forms/a.md." in result.error
+
+    @pytest.mark.asyncio
+    async def test_refuses_a_file_that_is_not_text(self, tmp_path: Path) -> None:
+        folder = _write_skill(tmp_path, "alpha", "x").parent
+        (folder / "logo.png").write_bytes(b"\x89PNG\xff")
+        ctx: SessionContext[_State] = SessionContext(
+            state=_State(), skills=SkillRegistry.from_path(tmp_path)
+        )
+        result = await load_skill(name="alpha", file="logo.png", ctx=ctx)
+        assert isinstance(result, ToolErrorInfo)
+        assert "'logo.png' is not a text file" in result.error
+
 
 class TestListSkillsTool:
     @pytest.mark.asyncio

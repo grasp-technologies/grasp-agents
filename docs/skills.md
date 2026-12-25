@@ -78,7 +78,7 @@ with ctx:
   `<compatibility>` / `<allowed-tools>` when set), plus any `inject_body`
   bodies. The section renders nothing when `ctx.skills` is unset or no skill is
   visible.
-- the `load_skill(name)` tool.
+- the `load_skill(name, file=None)` tool.
 
 `skill_include` / `skill_exclude` build a `SkillFilter` for this agent only:
 `include` is an allowlist, `exclude` a blocklist, both apply the intersection,
@@ -99,6 +99,12 @@ applies to the user's request already in the conversation. It also loads the
 deferred tools the skill names under `metadata.grasp.tools`, and says which ones.
 An unknown, hidden or filtered-out name raises `SkillNotFoundError`, which the
 model sees as a tool error.
+
+A skill's folder can hold more text files, such as a long reference that only some
+tasks need. The body refers to them by their path in the folder
+(`references/forms.md`), and `load_skill(name, file="references/forms.md")` reads one.
+A path that is not in the folder, or a file that is not text, is a tool error; the
+error for an unknown path lists the skill's files.
 
 ## Slash commands
 
@@ -156,6 +162,8 @@ raises `SkillFormatError`.
 - No per-turn skill selection: `SkillRegistry.set_selector` stores a selector,
   but the catalog section always renders every visible skill.
 - `allowed-tools` is informational only.
+- A skill's scripts are not runnable through the tool: `load_skill` only reads
+  text.
 
 ## See also
 

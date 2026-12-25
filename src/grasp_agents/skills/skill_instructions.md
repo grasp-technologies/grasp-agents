@@ -1,7 +1,7 @@
 # Skills
 
 You have a library of *skills* — packaged instructions for specific
-workflows. Each one is summarised in the `<available_skills>` catalog
+workflows. Each one is summarized in the `<available_skills>` catalog
 below by `name` and `description`. The bodies (the actual
 step-by-step procedures) are kept out of your context until you ask for
 them.
@@ -25,6 +25,9 @@ exactly this case, and reordering them is usually a regression. The body is
 the procedure only; apply it to the user's request already in the conversation
 (the message that led you to load the skill) — a model-loaded body carries no
 inline input of its own.
+
+A body may refer to more files of the skill, for the parts of a task that need
+them. Read one with `load_skill(name=..., file=...)` when you come to that part.
 
 If a skill lists `<allowed-tools>`, treat that as a strong hint about
 which tools it expects you to use, but not a hard ceiling — the actual
