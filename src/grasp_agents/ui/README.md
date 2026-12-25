@@ -51,6 +51,12 @@ submission is posted fire-and-forget (e.g. `MemberHost.submit_message` /
 listed above the prompt as *queued* until the member takes it at a turn
 boundary. See `grasp_agents.examples.tui.team_research`.
 
+`esc` closes that stream, and the next submission restarts it when `events` is a
+factory. To keep the stream going instead, for example because something other than
+the prompt also posts to the mailbox, pass `on_interrupt=`: a coroutine that stops
+the current turn and returns whether there was one to stop. With `on_rollback=`, a
+message can be rolled back once the member has taken it.
+
 **Relaunch = restore.** When the session ctx carries a checkpoint store,
 reopening the TUI over the same session path shows the state you closed it
 with (`restore_history=True`, the default): each agent's persisted transcript
