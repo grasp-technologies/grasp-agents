@@ -21,16 +21,16 @@ import asyncio
 import contextlib
 import hashlib
 import re
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from rich.align import Align
 from rich.console import Group
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
-from textual.binding import BindingType
 from textual.containers import Horizontal
 from textual.css.query import NoMatches
+from textual.events import Key, Paste
 from textual.widgets import (
     ContentSwitcher,
     Footer,
@@ -236,12 +236,6 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     }
     """
 
-    BINDINGS: ClassVar[list[BindingType]] = [
-        ("q", "quit", "Quit"),
-        ("f", "toggle_follow", "Follow latest"),
-        ("escape", "interrupt", "Interrupt run"),
-    ]
-
     def __init__(
         self,
         events: AsyncIterator[Event[Any]]
@@ -286,6 +280,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         # turn's events arrive through the background ``events`` stream. Queued
         # submissions are listed above the prompt until their user turn renders.
         self._ga_on_post = on_post
+        self._ga_has_prompt = on_submit is not None or on_post is not None
         # Stops the current turn on Esc in mailbox mode, for a host whose events
         # stream outlives a turn; without it, Esc closes the stream.
         self._ga_on_interrupt = on_interrupt
@@ -413,7 +408,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         yield ContentSwitcher(id="panes")
-        if self._ga_on_submit is not None or self._ga_on_post is not None:
+        if self._ga_has_prompt:
             if self._ga_palette is not None:
                 yield self._ga_palette
             yield Static("", id="context-meter")
@@ -448,11 +443,18 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await self._restore_session()
         if self._ga_events is not None:
             self._ga_worker = self._consume()
+        # Letters are typed into the prompt where there is one.
+        quit_key, follow_key = (
+            ("ctrl+q", "ctrl+l") if self._ga_has_prompt else ("q", "f")
+        )
+        self.bind(quit_key, "quit", description="Quit")
+        self.bind(follow_key, "toggle_follow", description="Follow latest")
+        self.bind("escape", "interrupt", description="Interrupt run")
         if self._ga_on_submit is not None:
             # Interactive only — bound here (not in class BINDINGS) so monitor
             # mode shows no dead rollback key in the footer.
             self.bind("ctrl+r", "rollback", description="Rollback")
-        if self._ga_on_submit is not None or self._ga_on_post is not None:
+        if self._ga_has_prompt:
             self.query_one("#prompt", PromptArea).focus()
         if self._ga_approval_store is not None:
             self._consume_approvals()
@@ -528,7 +530,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     @on(PromptArea.Submitted)
     def _on_prompt_submit(self, event: PromptArea.Submitted) -> None:
         text = event.value.strip()
-        if not text or (self._ga_on_submit is None and self._ga_on_post is None):
+        if not text:
             return
         self._hide_palette()
         if text == _ROLLBACK_COMMAND:
@@ -1473,6 +1475,24 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if source not in self._ga_panes:
             return
         self.query_one(f"#{_tab_id(source)}", Tab).label = self._tab_label(source)
+
+    # ── typing ──
+
+    def on_key(self, event: Key) -> None:
+        if event.character is not None and event.is_printable:
+            self._type_into_prompt(event.character)
+
+    def on_paste(self, event: Paste) -> None:
+        self._type_into_prompt(event.text)
+
+    def _type_into_prompt(self, text: str) -> None:
+        """Take typing to the prompt when a click has put the focus elsewhere."""
+        if not self._ga_has_prompt or self.screen.is_modal:
+            return
+        prompt = self.query_one("#prompt", PromptArea)
+        if not prompt.has_focus and not prompt.disabled:
+            prompt.focus()
+            prompt.replace(text, *prompt.selection, maintain_selection_offset=False)
 
     # ── actions ──
 

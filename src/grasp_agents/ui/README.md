@@ -78,9 +78,11 @@ A click opens a web link in the browser. To open links your own way, pass
 then link to things in your application, in a scheme of your own
 (`[the note](notes:42)`). An error it raises is shown as a notification.
 
-Keys: `q` quit · `f` toggle follow-latest · `esc` interrupt the running turn ·
-click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command palette (theme
-switch).
+Keys: `ctrl+q` quit · `ctrl+l` toggle follow-latest · `esc` interrupt the
+running turn · click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command
+palette (theme switch). An app without a prompt has `q` and `f` for the first
+two. In one with a prompt, what you type or paste goes to it, wherever you
+clicked last.
 
 ## Tool approvals
 
