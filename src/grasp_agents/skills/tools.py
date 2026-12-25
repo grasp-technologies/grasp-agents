@@ -17,20 +17,23 @@ from pydantic import Field
 from grasp_agents.tools.function_tool import function_tool
 
 from .injection import LOAD_INSTRUCTION, render_available_skills_block
-from .loader import parse_skill_md
+from .loader import SKILL_FILE_NAME, parse_skill_md
 from .registry import strip_arg_placeholders
-from .types import SkillNotFoundError
+from .types import SkillError, SkillNotFoundError
 
 if TYPE_CHECKING:
     from grasp_agents.agent.agent_context import AgentContext
     from grasp_agents.session_context import SessionContext
 
+    from .types import Skill
+
 LOAD_SKILL_DESCRIPTION = (
     "Load the full body (markdown instructions) of an available skill by name. "
     "Use this once you have decided a skill in the <available_skills> catalog "
     "is relevant to the user's request. Returns the skill's instructions as "
-    "plain text, and loads the tools the skill works with. The skill file is read "
-    "fresh from disk on each call."
+    "plain text, and loads the tools the skill works with. When the instructions "
+    "refer to another file of the skill, pass it as `file` to read that one. Files "
+    "are read fresh from disk on each call."
 )
 
 LIST_SKILLS_DESCRIPTION = (
@@ -41,11 +44,37 @@ LIST_SKILLS_DESCRIPTION = (
 )
 
 
+def _read_skill_file(skill: Skill, file: str) -> str:
+    root = skill.root.resolve()
+    path = (root / file).resolve()
+    if not (path.is_relative_to(root) and path.is_file()):
+        found = sorted(
+            other.relative_to(root).as_posix()
+            for other in root.rglob("*")
+            if other.is_file() and other.name != SKILL_FILE_NAME
+        )
+        raise SkillError(
+            f"Skill {skill.name!r} has no file {file!r}. "
+            f"Its files: {', '.join(found) or 'none'}."
+        )
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise SkillError(f"{file!r} is not a text file.") from exc
+
+
 @function_tool(name="load_skill", description=LOAD_SKILL_DESCRIPTION)
 async def load_skill(
     name: Annotated[
         str, Field(description="Exact skill name from the <available_skills> catalog.")
     ],
+    file: Annotated[
+        str | None,
+        Field(
+            description="A file that the skill's instructions refer to, by its path "
+            "in the skill's folder. Leave it out to load the instructions."
+        ),
+    ] = None,
     *,
     ctx: SessionContext[Any] | None = None,
     agent_ctx: AgentContext | None = None,
@@ -63,6 +92,8 @@ async def load_skill(
             f"Skill {name!r} is not available. "
             f"Pick one from the <available_skills> catalog."
         )
+    if file is not None:
+        return await asyncio.to_thread(_read_skill_file, skill, file)
     try:
         text = await asyncio.to_thread(skill.path.read_text, encoding="utf-8")
     except OSError as exc:
