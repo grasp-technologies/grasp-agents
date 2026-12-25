@@ -443,11 +443,10 @@ def _warmup_venv(python: str, packages: Sequence[str]) -> None:
 
     A freshly-provisioned venv's first interpreter exec under a confined backend
     is slow — the OS verifies the new interpreter + freshly-installed native
-    extensions, and ``.pyc`` / page cache are cold. Left unpaid, the kernel's
-    readiness handshake can race that first exec and the launch fails ("kernel
-    died before replying"); and the first heavy ``import`` (numpy/pandas/…) can
-    take tens of seconds. One throwaway import here, during setup, warms all of
-    it. Best-effort: a warm-up failure never blocks provisioning.
+    extensions, and ``.pyc`` / page cache are cold — and the first heavy ``import``
+    (numpy/pandas/…) can take tens of seconds. One throwaway import here, during
+    setup, warms all of it. Best-effort: a warm-up failure never blocks
+    provisioning.
     """
     logger.info("provision: warming up imports in %s", python)
     t0 = time.monotonic()
@@ -503,9 +502,9 @@ def _provision_python_env(
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError(f"failed to create venv at {venv_dir}: {exc}") from exc
     installed = _install_missing(str(interpreter), packages)
-    # Warm imports only when the venv is fresh or just changed (the cold,
-    # crash-prone case); a pure reuse (resume) already ran the interpreter in a
-    # prior session, so skip the warm-up to keep resumes fast.
+    # Warm imports only when the venv is fresh or just changed (the cold case); a
+    # pure reuse (resume) already ran the interpreter in a prior session, so skip
+    # the warm-up to keep resumes fast.
     if packages and (created or installed):
         _warmup_venv(str(interpreter), packages)
     return str(interpreter)
