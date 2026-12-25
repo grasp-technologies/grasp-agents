@@ -33,6 +33,7 @@ import json
 import os
 import shlex
 import shutil
+import sys
 import tempfile
 import weakref
 from pathlib import Path
@@ -41,6 +42,7 @@ from typing import TYPE_CHECKING
 from grasp_agents.sandbox.policy import NetworkPolicy
 
 from .exec import LocalExecBackend
+from .kernel import KernelStartError
 from .supervisor import ExecSpec
 
 if TYPE_CHECKING:
@@ -48,11 +50,20 @@ if TYPE_CHECKING:
 
     from grasp_agents.sandbox.policy import SandboxPolicy
 
+    from .kernel import LocalKernel
     from .supervisor import ProcessSupervisor
 
 
 def _resolved(paths: tuple[Path, ...]) -> list[str]:
     return [str(Path(p).expanduser().resolve()) for p in paths]
+
+
+def _roots_inside(roots: list[str], folders: list[str]) -> list[str]:
+    return [
+        root
+        for root in roots
+        if any(Path(folder) in Path(root).parents for folder in folders)
+    ]
 
 
 def build_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
@@ -69,6 +80,12 @@ def build_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
     bind its loopback ZMQ ports (loopback only — external egress stays
     allowlist-gated by srt's proxy). srt manages its own writable temp dir for
     the sandboxed process, so no extra ``allowWrite`` entry is needed.
+
+    A writable root inside an ``allow_read`` folder is listed in ``denyRead`` and
+    ``allowRead`` too. On Linux, srt mounts the folder read-only over the root, and
+    a deny for the root itself, which it applies later, makes it mount the root
+    again, writable. The allow keeps the root readable where rules, not mounts,
+    decide.
     """
     if policy.network in {NetworkPolicy.ALL, NetworkPolicy.LOOPBACK}:
         raise NotImplementedError(
@@ -82,6 +99,9 @@ def build_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
         if policy.network == NetworkPolicy.ALLOWLIST
         else []
     )
+    writable = _resolved(policy.allowed_roots)
+    allow_read = _resolved(policy.allow_read)
+    remounted = _roots_inside(writable, allow_read)
     return {
         "network": {
             "allowedDomains": allowed_domains,
@@ -89,9 +109,9 @@ def build_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
             "allowLocalBinding": True,
         },
         "filesystem": {
-            "denyRead": _resolved(policy.deny_read),
-            "allowRead": _resolved(policy.allow_read),
-            "allowWrite": _resolved(policy.allowed_roots),
+            "denyRead": [*_resolved(policy.deny_read), *remounted],
+            "allowRead": [*allow_read, *remounted],
+            "allowWrite": writable,
             "denyWrite": _resolved(policy.deny_write),
         },
     }
@@ -166,6 +186,26 @@ class SrtExecBackend(LocalExecBackend):
     def _session_argv(self) -> tuple[str, ...]:
         # `-c /bin/sh` runs a persistent shell (reading stdin) under srt.
         return srt_argv(self._srt, self._settings_path, "/bin/sh")
+
+    async def open_kernel(
+        self,
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        context_id: str | None = None,
+    ) -> LocalKernel:
+        """
+        Open a kernel under ``srt``, on macOS only: on Linux srt runs each command
+        in a network namespace of its own, where nothing outside can reach the
+        kernel's loopback ports.
+        """
+        if sys.platform == "linux":
+            raise KernelStartError(
+                "srt cannot host a Python kernel on Linux: the kernel would run in a "
+                "network namespace of its own, out of reach. Run Python scripts "
+                "through the shell instead, or use an E2B environment."
+            )
+        return await super().open_kernel(cwd=cwd, env=env, context_id=context_id)
 
     def _kernel_launch_argv(self, connection_file: str) -> tuple[str, ...]:
         inner = shlex.join(
