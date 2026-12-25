@@ -30,7 +30,7 @@ from grasp_agents.types.events import (
 )
 from grasp_agents.types.message import USER_SENDER
 
-from ._event_render import PALETTE
+from ._event_render import PALETTE, split_input_attachments
 from ._widgets import SelectableStatic
 from .replay import history_events
 
@@ -137,7 +137,7 @@ class SessionRestoreMixin:
             await self._mount_restored_rule(name)
         if self._ga_on_post is not None:
             for message in pending:
-                label = message.text.strip()
+                label, _ = split_input_attachments(message.to_input_message())
                 if message.sender != USER_SENDER or not label:
                     continue
                 self._ga_post_seq += 1

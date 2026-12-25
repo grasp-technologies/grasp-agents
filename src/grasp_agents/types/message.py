@@ -243,7 +243,8 @@ class TeamMessage(BaseModel):
             payloads = [
                 InputText(text=p) if isinstance(p, str) else p for p in chat_inputs
             ]
-        return cls(sender=sender, routing=[recipients], payloads=payloads, **kwargs)
+        routing = [recipients for _ in payloads]
+        return cls(sender=sender, routing=routing, payloads=payloads, **kwargs)
 
 
 def _render_payload(payload: Any) -> str:
