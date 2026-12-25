@@ -207,7 +207,8 @@ class OutputPane(VerticalScroll):
 class SelectableStatic(Static):
     """
     A Static whose Rich content — Panels, Tables, Markdown — supports
-    character-range selection and shows the selection highlight.
+    character-range selection and shows the selection highlight, and whose links
+    can be clicked (:class:`LinkClicked`).
 
     Rich renderables go through RichVisual, which neither tags content offsets
     (so Textual's compositor can't map a click to a character — it would only
@@ -219,12 +220,32 @@ class SelectableStatic(Static):
     background if applied as text color).
     """
 
+    class LinkClicked(Message):
+        def __init__(self, url: str) -> None:
+            self.url = url
+            super().__init__()
+
+    # The tooltip everywhere but over a link, which shows its address: the text
+    # of a link an agent wrote doesn't say where it goes.
+    hint: str | None = None
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # cache of offset-tagged strips keyed by line; invalidated when the base
         # strip object changes (Textual re-renders), so a selection drag — which
         # leaves content unchanged — reuses them instead of re-tagging per frame
         self._offset_cache: dict[int, tuple[Strip, Strip]] = {}
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        tooltip = event.style.link or self.hint
+        if tooltip != self.tooltip:
+            self.tooltip = tooltip
+
+    def on_click(self, event: events.Click) -> None:
+        # Not at the end of a drag that selected text, nor again on a double click.
+        url = event.style.link
+        if url and event.chain == 1 and self.text_selection is None:
+            self.post_message(self.LinkClicked(url))
 
     def render_line(self, y: int) -> Strip:
         base = super().render_line(y)
@@ -294,11 +315,13 @@ class FoldableStatic(SelectableStatic):
         self._folded = folded
         self._expanded = expanded
         self._is_expanded = False
-        self.tooltip = "click to show the whole result"
+        self.hint = self.tooltip = "click to show the whole result"
 
-    def on_click(self) -> None:
+    def on_click(self, event: events.Click) -> None:
+        if event.style.link:
+            return
         self._is_expanded = not self._is_expanded
-        self.tooltip = (
+        self.hint = self.tooltip = (
             "click to fold" if self._is_expanded else "click to show the whole result"
         )
         self._offset_cache.clear()

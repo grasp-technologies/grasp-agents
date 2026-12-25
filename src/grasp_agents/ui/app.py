@@ -251,6 +251,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         on_submit: Callable[[str], AsyncIterator[Event[Any]]] | None = None,
         on_post: Callable[[str], Awaitable[None]] | None = None,
         on_rollback: Callable[[int], Awaitable[None]] | None = None,
+        on_open_link: Callable[[str], Awaitable[None]] | None = None,
         main_agent: str | None = None,
         agents: Sequence[str | Processor[Any, Any, Any]] | None = None,
         ctx: SessionContext[Any] | None = None,
@@ -287,6 +288,8 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         # user message, the host rewinds the agent to that point (it owns the
         # step↔message mapping). Enables the /rollback command and ctrl+r.
         self._ga_on_rollback = on_rollback
+        # Opens a clicked link; without it, web links open in the browser.
+        self._ga_on_open_link = on_open_link
         self._ga_main = main_agent
         # Skill palette (interactive mode only): typing "/" opens a filtered
         # picker; selecting one unwraps the skill into a user-message turn. The
@@ -1389,6 +1392,23 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     def _on_image_zoom(self, event: ZoomableImage.Zoom) -> None:
         self.push_screen(ImageZoomScreen(event.src))
 
+    @on(SelectableStatic.LinkClicked)
+    def _on_link_clicked(self, event: SelectableStatic.LinkClicked) -> None:
+        if self._ga_on_open_link is not None:
+            self._open_link(event.url)
+        elif event.url.startswith(("http://", "https://")):
+            self.open_url(event.url)
+        else:
+            self.notify(f"Can't open {event.url}", severity="warning")
+
+    @work(exclusive=False)
+    async def _open_link(self, url: str) -> None:
+        assert self._ga_on_open_link is not None
+        try:
+            await self._ga_on_open_link(url)
+        except Exception as exc:
+            self.notify(f"Can't open {url}: {exc}", severity="error")
+
     # ── status ──
 
     def _tab_label(self, source: str) -> str:
@@ -1641,6 +1661,7 @@ def run_tui_interactive(
     on_submit: Callable[[str], AsyncIterator[Event[Any]]] | None = None,
     on_post: Callable[[str], Awaitable[None]] | None = None,
     on_rollback: Callable[[int], Awaitable[None]] | None = None,
+    on_open_link: Callable[[str], Awaitable[None]] | None = None,
     main_agent: str | None = None,
     agents: Sequence[str | Processor[Any, Any, Any]] | None = None,
     ctx: SessionContext[Any] | None = None,
@@ -1680,6 +1701,10 @@ def run_tui_interactive(
     ``esc`` then stops the stream (interrupting the member turns it drives) and
     the next submission starts a fresh one — undelivered mailbox messages are
     retaken (at-least-once), new human input first.
+
+    A click on a link opens web links in the browser. Pass ``on_open_link``, a
+    coroutine ``(url) -> None``, to open links your own way instead, e.g. ones in
+    a scheme of your application (``[the note](notes:42)``). It gets every link.
 
     ``agents`` pre-creates a pane per listed member at launch (idle status), so
     a team resuming a persisted session shows its whole roster before anyone
@@ -1726,6 +1751,7 @@ def run_tui_interactive(
         on_submit=on_submit,
         on_post=on_post,
         on_rollback=on_rollback,
+        on_open_link=on_open_link,
         main_agent=main_agent,
         agents=agents,
         ctx=ctx,
