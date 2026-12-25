@@ -70,6 +70,12 @@ from grasp_agents.skills.injection import make_skills_section
 from grasp_agents.skills.types import SkillFilter
 from grasp_agents.telemetry import SpanKind
 from grasp_agents.tools.base import BaseTool
+from grasp_agents.tools.deferred import (
+    DeferredTool,
+    DeferredToolCatalog,
+    load_tools,
+    make_deferred_tools_section,
+)
 from grasp_agents.types.content import Content, InputImage
 from grasp_agents.types.errors import ProcInputValidationError
 from grasp_agents.types.events import (
@@ -141,6 +147,10 @@ class LLMAgent[InT, OutT, CtxT](
         ctx: SessionContext[CtxT] | None = None,
         llm: LLM,
         tools: list[BaseTool[Any, Any, CtxT]] | None = None,
+        # Tools the model loads when a task needs them, one by one or as a
+        # ``ToolGroup``. The system prompt lists them without their parameters
+        # and the agent gets the ``load_tools`` tool.
+        deferred_tools: Sequence[DeferredTool] | None = None,
         recipients: Sequence[ProcName] | None = None,
         path: list[str] | None = None,
         sys_prompt: LLMPrompt | None = None,
@@ -167,7 +177,8 @@ class LLMAgent[InT, OutT, CtxT](
         # generating it as plain assistant text
         final_answer_as_tool_call: bool = False,
         # MCP integration (clients must be ``connect()``-ed before the
-        # agent is constructed; pass a ``MCPClientSpec`` to filter tools)
+        # agent is constructed; pass a ``MCPClientSpec`` to filter or defer
+        # tools)
         mcp_clients: "Sequence[MCPClient | MCPClientSpec] | None" = None,
         # Auto-attached environment-info section. ``True`` attaches the
         # default block (date / platform / os / cwd / model); ``False``
@@ -298,7 +309,10 @@ class LLMAgent[InT, OutT, CtxT](
         # agents. The list is copied so auto-attach appends below don't mutate
         # the caller's.
         tools = list(tools or [])
-        existing_names = {t.name for t in tools}
+        deferred_entries: list[DeferredTool] = list(deferred_tools or [])
+        existing_names = {
+            t.name for t in (*tools, *DeferredToolCatalog(deferred_entries).tools)
+        }
 
         # Names the agent was *explicitly* given, captured before the
         # capability-tool auto-attach below. A sub-agent (``AgentTool``)
@@ -336,28 +350,33 @@ class LLMAgent[InT, OutT, CtxT](
                 MCPClientSpec as _MCPClientSpec,
             )
 
-            mcp_tools: list[BaseTool[BaseModel, Any, CtxT]] = []
             for item in mcp_clients or []:
-                if isinstance(item, _MCPClientSpec):
-                    mcp_client, include, exclude = (
-                        item.client,
-                        item.include,
-                        item.exclude,
-                    )
-                else:
-                    mcp_client, include, exclude = item, None, None
-                mcp_tools.extend(self._filter_mcp_tools(mcp_client, include, exclude))
+                spec = (
+                    item if isinstance(item, _MCPClientSpec) else _MCPClientSpec(item)
+                )
+                # MCP tools are auto-sourced (the server names them, not the user),
+                # so they yield to explicit tools too — a clash is skipped, not an
+                # error.
+                self._merge_auto_attached(
+                    deferred_entries if spec.defer else tools,
+                    existing_names,
+                    self._filter_mcp_tools(spec.client, spec.include, spec.exclude),
+                    source="MCP",
+                )
                 # Two specs may partition one client's tools; register the client
                 # once so its server instructions aren't rendered twice.
-                if not any(mcp_client is c for c in self.mcp_clients):
-                    self.mcp_clients.append(mcp_client)
+                if not any(spec.client is c for c in self.mcp_clients):
+                    self.mcp_clients.append(spec.client)
 
-            # MCP tools are auto-sourced (the server names them, not the user), so
-            # they yield to explicit tools too — a clash is skipped, not an error.
-            self._merge_auto_attached(tools, existing_names, mcp_tools, source="MCP")
+        if deferred_entries:
+            self._merge_auto_attached(
+                tools, existing_names, [load_tools], source="deferred tools"
+            )
+        deferred_catalog = DeferredToolCatalog(deferred_entries)
+        all_tools = [*tools, *deferred_catalog.tools]
 
         # Make sure tool names and the agent's name are unique and don't collide
-        _validate_tool_names(self.name, tools)
+        _validate_tool_names(self.name, all_tools)
 
         # System prompt sections
 
@@ -368,7 +387,7 @@ class LLMAgent[InT, OutT, CtxT](
         # any of them by adding a section with the same name —
         # ``add_system_prompt_section`` dedupes by name.
 
-        if mcp_clients or any(t.untrusted_output for t in tools):
+        if mcp_clients or any(t.untrusted_output for t in all_tools):
             self._prompt_builder.add_system_prompt_section(
                 make_untrusted_content_section()
             )
@@ -384,6 +403,11 @@ class LLMAgent[InT, OutT, CtxT](
             )
         if enable_skills:
             self._prompt_builder.add_system_prompt_section(make_skills_section())
+
+        if deferred_entries:
+            self._prompt_builder.add_system_prompt_section(
+                make_deferred_tools_section()
+            )
 
         # Always registered: renders only when ``ctx.file_backend`` is a
         # ``CompositeFileBackend``, describing its mounts to the agent.
@@ -455,11 +479,12 @@ class LLMAgent[InT, OutT, CtxT](
         self._agent_ctx = AgentContext.create(
             model_name=llm.model_name,
             capabilities=llm.capabilities,
-            tools={t.name: t for t in tools},
+            tools={t.name: t for t in all_tools},
             agent_name=self.name,
             path=path,
             max_background=max_background,
             explicit_tool_names=explicit_tool_names,
+            deferred_tools=deferred_catalog,
             skill_filter=self._skill_filter,
         )
         if compactor is not None and not enable_compaction:
@@ -497,9 +522,9 @@ class LLMAgent[InT, OutT, CtxT](
 
     def _merge_auto_attached(
         self,
-        tools: list[BaseTool[Any, Any, CtxT]],
+        tools: list[BaseTool[Any, Any, CtxT]] | list[DeferredTool],
         existing_names: set[str],
-        candidates: list[BaseTool[Any, Any, CtxT]],
+        candidates: Sequence[BaseTool[Any, Any, CtxT]],
         *,
         source: str,
     ) -> None:

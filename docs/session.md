@@ -79,7 +79,7 @@ One per `LLMAgent`, created at construction, exposed as `agent.agent_ctx`, and p
 | Field | Purpose |
 |---|---|
 | `cw` | The `ContextWindowManager` that owns the transcript (see [Context window](context-window.md)). `transcript` is its read-only view. |
-| `tools` | The agent's tool map (sub-agent tools read it as their parent's). |
+| `tools`, `deferred_tools` | The agent's tool map (sub-agent tools read it as their parent's), and the catalog of the ones the model has to load first. `load_tools(names)` loads some (see [Deferred tools](deferred-tools.md)). |
 | `file_edit_state` | The read-before-write ledger (see [Files](files.md)). |
 | `bg_tasks` | The `BackgroundTaskManager` (see [Background tasks](background-tasks.md)). |
 | `session_holder`, `shell_state` | `BashSession`'s persistent shell; fresh `Bash`'s working directory. |

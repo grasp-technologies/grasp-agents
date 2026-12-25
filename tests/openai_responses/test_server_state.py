@@ -15,6 +15,7 @@ from grasp_agents.llm.cloud_llm import APIProvider
 from grasp_agents.llm_providers.openai_responses.responses_llm import (
     OpenAIResponsesLLM,
     OpenAIResponsesLLMSettings,
+    _items_after_last_response,
 )
 
 _OPENAI = APIProvider(name="openai", base_url=None, api_key="sk-x")
@@ -66,6 +67,21 @@ async def test_previous_response_id_threaded_and_slices(
 
     assert captured["previous_response_id"] == "resp_1"
     assert captured["input"] == _API_INPUT[2:]  # sliced to the new user turn
+
+
+def test_tools_loaded_since_the_last_response_are_new_input() -> None:
+    call: Any = {
+        "type": "function_call",
+        "call_id": "c1",
+        "name": "load_tools",
+        "arguments": "{}",
+    }
+    new: list[Any] = [
+        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+        {"type": "additional_tools", "role": "developer", "tools": []},
+    ]
+
+    assert _items_after_last_response([_API_INPUT[0], call, *new]) == new
 
 
 @pytest.mark.asyncio

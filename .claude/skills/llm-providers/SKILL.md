@@ -37,6 +37,11 @@ are optional extras in `pyproject.toml`.
      `platform_config`.
    - `_litellm_provider_aliases`: names LiteLLM knows differently, used for
      cost lookups.
+   - `_deferred_tools_providers`: the providers and platforms whose API can load
+     tools during a conversation. For those, `_make_api_input` gets
+     `deferred_tools=` and turns each result's `loaded_tools` into the vendor's own
+     load; for any other, `LLM` adds loaded tools to `tools`
+     (`docs/deferred-tools.md`).
 2. **Settings.** Decorate the TypedDict with `@with_config(ConfigDict(extra="allow"))`.
    Declared keys are type-checked at construction; undeclared keys are forwarded to
    the SDK untouched. Mirror the vendor SDK's own parameter names and shapes. Don't
@@ -94,6 +99,9 @@ are optional extras in `pyproject.toml`.
   error mapping, cloud platforms.
 - `tests/llm/` for the base pipeline (retries, fallback, validation, terminal
   events).
+- After touching how tools are sent, run
+  `tests/integration/test_deferred_tools_live.py -m integration`: a model on each
+  endpoint loads tools during a run and calls them.
 - Live: `tests/<provider>/test_integration.py -m integration` with the cheap model
   (see the `writing-tests` skill).
 - After touching LiteLLM/Gemini signature handling, also run

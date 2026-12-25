@@ -1,5 +1,7 @@
 """Unit tests for OpenAI Responses API converters."""
 
+# cspell:ignore AAAAEAAAABCAYAAAA
+
 from __future__ import annotations
 
 from typing import Any, cast
@@ -513,6 +515,39 @@ class TestGraspExtensionFieldsAreScrubbed:
         assert reasoning_param["encrypted_content"] == "enc"
         # Only reasoning is affected; message items declare a required status.
         assert message_param["status"] == "completed"
+
+
+class TestLoadedTools:
+    def _load(self, call_id: str, *names: str) -> FunctionToolOutputItem:
+        return FunctionToolOutputItem(
+            call_id=call_id, output="ok", loaded_tools=list(names)
+        )
+
+    def test_definitions_follow_the_result_that_first_loads_them(self) -> None:
+        add = to_api_tool(_make_add_tool())
+        items = [
+            self._load("c1", "add"),
+            self._load("c2", "add", "not_a_deferred_tool"),
+        ]
+
+        params = items_to_provider_inputs(items, deferred_tools={"add": add})
+
+        assert [p.get("type") for p in params] == [
+            "function_call_output",
+            "additional_tools",
+            "function_call_output",
+        ]
+        assert params[1] == {
+            "type": "additional_tools",
+            "role": "developer",
+            "tools": [add],
+        }
+
+    def test_a_load_is_not_sent_without_deferred_tools(self) -> None:
+        [param] = items_to_provider_inputs([self._load("c1", "add")])
+
+        assert param["type"] == "function_call_output"
+        assert "loaded_tools" not in param
 
 
 class TestWebSearchActionParams:

@@ -113,6 +113,7 @@ agent = LLMAgent[str, str, None](
 - If any two calls declare overlapping `concurrency_conflict_keys` (the same key, or one path nested under another; `"/"` claims everything), the batch runs **serially**. `Write`/`Edit`/`Delete`/`NotebookEdit` claim their path and `Copy` its destination; `Bash`, `BashSession`, `RunPython` and `RunCell` claim `"/"`.
 - Calls of tools with `auto_background_at` set race their own deadline concurrently with the foreground batch (see [Background tasks](background-tasks.md)).
 - Invalid arguments, input-converter errors and tool exceptions become tool results the model can react to; they never crash the run. Calls whose arguments already failed validation at the LLM layer get a synthesized error result and are not dispatched.
+- A call to a [deferred tool](deferred-tools.md) that is not loaded is not dispatched, and before-tool hooks don't see it: its result loads the tool and asks the model to call it again.
 - Results are converted (custom `add_tool_output_converter`, else the default), spilled when over `max_inline_result_chars`, and fenced as untrusted when the tool sets `untrusted_output=True`.
 
 ## Tool decisions and approvals
@@ -167,7 +168,7 @@ for pending in await store.list_pending("user-42"):
 
 1. Every tool call in the transcript is answered before the next input message. The loop closes unanswered calls on MAX_TURNS, TIMEOUT and stop (`AgentLoop._close_dangling_tool_calls`, `_close_stop_tool_calls`) and validates pairing before every generation (`LLMAgentTranscript.validate_tool_call_pairing`).
 2. `decide_next_step` stays pure and keeps the precedence above (`agent/loop_state.py`).
-3. Tool names are unique per agent and must not equal the agent's name (`ValueError` at construction, `llm_agent._validate_tool_names`). With `final_answer_as_tool_call=True` no tool may be named `final_answer` (`AgentLoop.__init__`). Auto-attached memory/skills/MCP tools that clash with explicit tools are skipped with a warning.
+3. Tool names are unique per agent and must not equal the agent's name (`ValueError` at construction, `llm_agent._validate_tool_names`). With `final_answer_as_tool_call=True` no tool may be named `final_answer` (`AgentLoop.__init__`). Auto-attached memory/skills/MCP/`load_tools` tools that clash with explicit tools are skipped with a warning.
 4. Transcript writes for a streamed response happen only after the response validates; item events are emitted after the write (`AgentLoop._try_query_llm`).
 5. Running out of turns or time never cancels background work (`AgentLoop._handle_force_final_answer`).
 6. Before-tool hooks are bounded by the run deadline (`AgentLoop._handle_run_tools`).

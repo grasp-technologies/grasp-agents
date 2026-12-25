@@ -25,6 +25,7 @@ from anthropic.types import (
     ServerToolUseBlockParam,
     TextBlockParam,
     ThinkingBlockParam,
+    ToolReferenceBlockParam,
     ToolResultBlockParam,
     ToolUseBlockParam,
     URLImageSourceParam,
@@ -64,7 +65,7 @@ from grasp_agents.types.items import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
 SUPPORTED_MIME_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 
@@ -82,7 +83,7 @@ def _to_cache_control(
 
 
 def items_to_provider_inputs(
-    items: Sequence[InputItem],
+    items: Sequence[InputItem], *, deferred_tools: Collection[str] = ()
 ) -> tuple[str | list[TextBlockParam] | None, list[MessageParam]]:
     """
     Convert memory items to Anthropic message format.
@@ -96,6 +97,10 @@ def items_to_provider_inputs(
     reach the API and multi-part prompts are never flattened. The payload
     collapses to a plain string only in the trivial single-part, no-cache
     case.
+
+    The result of a call that loaded some of ``deferred_tools`` refers to them.
+    A ``tool_result`` with tool references can hold nothing else, so the output
+    itself follows the results in the same user message.
     """
     system_blocks: list[TextBlockParam] = []
     messages: list[MessageParam] = []
@@ -139,6 +144,7 @@ def items_to_provider_inputs(
             # Group consecutive tool results into a single user message
             # (required for parallel tool use to work correctly)
             tool_results: list[ToolResultBlockParam] = []
+            loading_outputs: list[Any] = []
             while i < n and isinstance(items[i], FunctionToolOutputItem):
                 tool_item: FunctionToolOutputItem = items[i]  # type: ignore[assignment]
                 # output is a plain string on the default tool-result
@@ -149,6 +155,19 @@ def items_to_provider_inputs(
                     if isinstance(output_parts, str)
                     else _convert_content_parts(output_parts)  # type: ignore[arg-type]
                 )
+                references = [
+                    ToolReferenceBlockParam(type="tool_reference", tool_name=name)
+                    for name in tool_item.loaded_tools
+                    if name in deferred_tools
+                ]
+                if references:
+                    if not isinstance(content, str):
+                        loading_outputs.extend(content)
+                    elif content:
+                        loading_outputs.append(
+                            TextBlockParam(type="text", text=content)
+                        )
+                    content = references
                 tool_results.append(
                     ToolResultBlockParam(
                         type="tool_result",
@@ -158,7 +177,9 @@ def items_to_provider_inputs(
                     )
                 )
                 i += 1
-            messages.append(MessageParam(role="user", content=tool_results))
+            messages.append(
+                MessageParam(role="user", content=[*tool_results, *loading_outputs])
+            )
 
         elif isinstance(item, UnknownItem):
             # Only the OpenAI Responses provider can round-trip these.

@@ -96,7 +96,7 @@ def render_available_skills_block(
 
     for skill in visible:
         if skill.inject_body:
-            lines.extend(["", f"## Skill: {skill.name}", "", skill.body])
+            lines.extend(["", f"## Skill: {skill.name}", "", skill.render_body()])
 
     return "\n".join(lines)
 

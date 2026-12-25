@@ -418,6 +418,8 @@ class AgentLoop[CtxT]:
     async def on_before_tool(
         self, *, tool_calls: Sequence[FunctionToolCallItem], exec_id: str
     ) -> Mapping[str, ToolCallDecision] | None:
+        if not tool_calls:
+            return None
         # Stacked hooks each return per-call decisions; merge so the most
         # restrictive wins (raise > reject > allow) — no hook can downgrade
         # another's veto, and ties resolve to the later-registered hook.
@@ -476,7 +478,10 @@ class AgentLoop[CtxT]:
             parts = wrap_untrusted(parts, source=call.name)
 
         return FunctionToolOutputItem(
-            call_id=call.call_id, output=parts, is_error=is_error
+            call_id=call.call_id,
+            output=parts,
+            is_error=is_error,
+            loaded_tools=self._agent_ctx.take_pending_loads(call.call_id),
         )
 
     async def _convert_tool_input(
@@ -538,10 +543,13 @@ class AgentLoop[CtxT]:
     ) -> AsyncIterator[Event[Any]]:
         self.cw.transcript.validate_tool_call_pairing()
 
+        view = await self.cw.project_view(exec_id=exec_id)
+        tools, deferred_tools = self._agent_ctx.split_tools(view)
         llm_params: dict[str, Any] = {
-            "input": await self.cw.project_view(exec_id=exec_id),
+            "input": view,
             "output_schema": self.llm_output_schema,
-            "tools": self._agent_ctx.tools or None,
+            "tools": tools or None,
+            "deferred_tools": deferred_tools or None,
             "tool_choice": tool_choice,
             **extra_llm_settings,
         }
@@ -1208,6 +1216,23 @@ class AgentLoop[CtxT]:
 
     # --- Per-state handlers (dispatched from execute_stream) ---
 
+    def _load_called_tool(self, call: FunctionToolCallItem) -> FunctionToolOutputItem:
+        """
+        The result of a call to a deferred tool that is not loaded: it loads the
+        tool, with its group, instead of running it on arguments the model wrote
+        without knowing the parameters.
+        """
+        catalog = self._agent_ctx.deferred_tools
+        names = catalog.resolve(catalog.find_entry(call.name))
+        return FunctionToolOutputItem(
+            call_id=call.call_id,
+            output=(
+                f"'{call.name}' was not loaded, so this call did not run. Loaded "
+                f"now: {', '.join(names)}. Check the parameters and call it again."
+            ),
+            loaded_tools=[n for n in names if not self._agent_ctx.is_loaded(n)],
+        )
+
     async def _handle_run_tools(
         self,
         step: NextStepRunTools,
@@ -1223,8 +1248,17 @@ class AgentLoop[CtxT]:
         per-call :class:`ToolCallDecision`\ s. A :class:`RaiseToolException`
         anywhere aborts the batch; :class:`RejectToolContent` synthesizes
         a tool output and skips execution; otherwise the call runs
-        normally.
+        normally. A call to a deferred tool that is not loaded never reaches
+        the hook: its result loads the tool.
         """
+        unloaded_calls = {
+            call.call_id
+            for call in step.tool_calls
+            if not self._agent_ctx.is_loaded(call.name)
+            and call.call_id not in self._skip_call_ids
+        }
+        runnable_calls = [c for c in step.tool_calls if c.call_id not in unloaded_calls]
+
         # The approval gate (or any before-tool hook) can park indefinitely;
         # bound it by the run deadline so ``run_timeout`` holds here too. On
         # expiry the calls are rejected and the next JUDGE forces a final
@@ -1236,11 +1270,11 @@ class AgentLoop[CtxT]:
                     + max(0.0, self._deadline - time.monotonic())
                 ):
                     decisions = await self.on_before_tool(
-                        tool_calls=step.tool_calls, exec_id=exec_id
+                        tool_calls=runnable_calls, exec_id=exec_id
                     )
             else:
                 decisions = await self.on_before_tool(
-                    tool_calls=step.tool_calls, exec_id=exec_id
+                    tool_calls=runnable_calls, exec_id=exec_id
                 )
         except TimeoutError:
             logger.warning(
@@ -1252,7 +1286,7 @@ class AgentLoop[CtxT]:
                 call.call_id: RejectToolContent(
                     content="[Tool call cancelled: run deadline exceeded]"
                 )
-                for call in step.tool_calls
+                for call in runnable_calls
             }
 
         if decisions:
@@ -1262,7 +1296,8 @@ class AgentLoop[CtxT]:
 
         tool_msgs: list[FunctionToolOutputItem] = []
         allowed_calls: list[FunctionToolCallItem] = []
-        rejection_msgs: list[FunctionToolOutputItem] = []
+        # Results of the calls that do not run: rejected, or to an unloaded tool.
+        refused_msgs: list[FunctionToolOutputItem] = []
 
         for call in step.tool_calls:
             if call.call_id in self._skip_call_ids:
@@ -1274,25 +1309,28 @@ class AgentLoop[CtxT]:
                 continue
 
             decision = (decisions or {}).get(call.call_id, AllowTool())
-            if isinstance(decision, RejectToolContent):
+            if call.call_id in unloaded_calls:
+                msg = self._load_called_tool(call)
+            elif isinstance(decision, RejectToolContent):
                 msg = FunctionToolOutputItem.from_tool_result(
                     call_id=call.call_id, output=decision.content
                 )
-                tool_msgs.append(msg)
-                rejection_msgs.append(msg)
-                self.cw.add_messages([msg])
-                yield ToolOutputItemEvent(
-                    source=call.name,
-                    destination=self.agent_name,
-                    exec_id=exec_id,
-                    data=msg,
-                )
             else:
                 allowed_calls.append(call)
+                continue
+            tool_msgs.append(msg)
+            refused_msgs.append(msg)
+            self.cw.add_messages([msg])
+            yield ToolOutputItemEvent(
+                source=call.name,
+                destination=self.agent_name,
+                exec_id=exec_id,
+                data=msg,
+            )
 
-        if rejection_msgs and self.ctx.printer:
+        if refused_msgs and self.ctx.printer:
             self.ctx.printer.print_messages(
-                rejection_msgs,
+                refused_msgs,
                 agent_name=self.agent_name,
                 exec_id=exec_id,
             )

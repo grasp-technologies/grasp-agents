@@ -29,7 +29,8 @@ LOAD_SKILL_DESCRIPTION = (
     "Load the full body (markdown instructions) of an available skill by name. "
     "Use this once you have decided a skill in the <available_skills> catalog "
     "is relevant to the user's request. Returns the skill's instructions as "
-    "plain text. The skill file is read fresh from disk on each call."
+    "plain text, and loads the tools the skill works with. The skill file is read "
+    "fresh from disk on each call."
 )
 
 LIST_SKILLS_DESCRIPTION = (
@@ -74,7 +75,15 @@ async def load_skill(
     # A model-invoked load has no slash-command arguments — strip the
     # placeholders so the body is a standalone procedure applied to the user's
     # request in the conversation, not an empty inline slot.
-    return strip_arg_placeholders(body)
+    body = strip_arg_placeholders(body)
+
+    if agent_ctx is None:
+        return body
+    deferred = [name for name in skill.tools if name in agent_ctx.deferred_tools]
+    loaded = agent_ctx.load_tools(deferred) if deferred else []
+    if not loaded:
+        return body
+    return f"{body}\n\nLoaded with this skill: {', '.join(loaded)}."
 
 
 @function_tool(name="list_skills", description=LIST_SKILLS_DESCRIPTION)
