@@ -6,7 +6,8 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Static
+from textual.events import Paste
+from textual.widgets import Static, Tab
 
 from grasp_agents.types.content import OutputMessageText
 from grasp_agents.types.events import (
@@ -18,7 +19,7 @@ from grasp_agents.types.events import (
     UserMessageEvent,
 )
 from grasp_agents.types.items import InputMessageItem, OutputMessageItem
-from grasp_agents.ui.app import GraspAgentsApp, PromptArea
+from grasp_agents.ui.app import GraspAgentsApp, OutputPane, PromptArea
 
 
 async def _fake_agent(text: str):
@@ -46,6 +47,27 @@ async def test_interactive_submit_runs_agent() -> None:
         await pilot.pause()
         assert "analyst" in app._ga_panes
         assert app._ga_status.get("analyst") == "done"
+
+
+@pytest.mark.asyncio
+async def test_typing_reaches_the_prompt_from_anywhere() -> None:
+    app = GraspAgentsApp(on_submit=_fake_agent, agents=["analyst"])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        prompt = app.query_one("#prompt", PromptArea)
+        for place in (OutputPane, Tab):
+            await pilot.click(place)
+            assert not prompt.has_focus
+            await pilot.press("q", "u", "f")
+            app.post_message(Paste(" 1 2"))
+            await pilot.pause()
+            assert prompt.has_focus
+            assert prompt.text == "quf 1 2"
+            prompt.text = ""
+
+        await pilot.click(OutputPane)
+        await pilot.press("ctrl+l")
+        assert app._ga_follow is True
 
 
 @pytest.mark.asyncio

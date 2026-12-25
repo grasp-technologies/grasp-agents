@@ -66,9 +66,11 @@ per-generation usage/cost lines and streaming partials of an in-flight turn.
 `run_tui*` start the app's own event loop, so call them at module top level (not
 inside `asyncio.run`).
 
-Keys: `q` quit · `f` toggle follow-latest · `esc` interrupt the running turn ·
-click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command palette (theme
-switch).
+Keys: `ctrl+q` quit · `ctrl+l` toggle follow-latest · `esc` interrupt the
+running turn · click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command
+palette (theme switch). An app without a prompt has `q` and `f` for the first
+two. In one with a prompt, what you type or paste goes to it, wherever you
+clicked last.
 
 ## Tool approvals
 
