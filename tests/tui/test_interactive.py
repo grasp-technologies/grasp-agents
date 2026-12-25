@@ -128,6 +128,32 @@ async def test_on_post_queues_submissions_until_taken() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_queued_message_does_not_stop_the_pane_from_following() -> None:
+    # The strip that lists the queue takes rows away from the pane.
+    async def on_post(text: str) -> None:
+        del text
+
+    def message(text: str) -> UserMessageEvent:
+        item = InputMessageItem.from_text(text, role="user")
+        return UserMessageEvent(data=item, source="user", destination="lead")
+
+    app = GraspAgentsApp(on_post=on_post, main_agent="lead")
+    async with app.run_test() as pilot:
+        await app._feed(message("\n".join(f"line {line}" for line in range(60))))
+        await pilot.pause()
+        pane = app._ga_panes["lead"]
+        assert pane.scroll_offset.y == pane.max_scroll_y > 0
+
+        app.query_one("#prompt", PromptArea).text = "hi"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.query_one("#queued-strip", Static).display
+        await app._feed(message("hi"))
+        await pilot.pause()
+        assert pane.scroll_offset.y == pane.max_scroll_y
+
+
+@pytest.mark.asyncio
 async def test_on_post_failure_unqueues_and_notifies() -> None:
     async def on_post(text: str) -> None:
         raise RuntimeError("mailbox down")

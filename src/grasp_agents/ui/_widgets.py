@@ -18,7 +18,7 @@ from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.fuzzy import Matcher
 from textual.message import Message
@@ -192,6 +192,16 @@ class PromptArea(TextArea):
             self.wrapped_document.height if self.soft_wrap else self.document.line_count
         )
         self.styles.height = min(max(rows, 1), self._MAX_ROWS)
+
+
+class OutputPane(VerticalScroll):
+    """Keeps to the end of its output, unless the user scrolls up to read."""
+
+    def watch_show_vertical_scrollbar(self, overflows: bool) -> None:
+        # Only while it overflows: an anchor pushes output that fits to the lower edge.
+        self.anchor(overflows)
+        if not overflows:
+            self.scroll_home(animate=False, immediate=True)
 
 
 class SelectableStatic(Static):
