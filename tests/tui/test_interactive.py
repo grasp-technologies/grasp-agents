@@ -8,6 +8,7 @@ pytest.importorskip("textual")
 
 from textual.events import Paste
 from textual.widgets import Static, Tab
+from textual.widgets._footer import FooterKey
 
 from grasp_agents.types.content import OutputMessageText
 from grasp_agents.types.events import (
@@ -65,9 +66,19 @@ async def test_typing_reaches_the_prompt_from_anywhere() -> None:
             assert prompt.text == "quf 1 2"
             prompt.text = ""
 
-        await pilot.click(OutputPane)
         await pilot.press("ctrl+l")
         assert app._ga_follow is True
+        assert not prompt.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_submit", [_fake_agent, None])
+async def test_footer_shows_the_keys_from_the_start(on_submit) -> None:
+    app = GraspAgentsApp(on_submit=on_submit, agents=["analyst"])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        shown = [key.description for key in app.query(FooterKey)]
+        assert shown[:3] == ["Quit", "Follow latest", "Interrupt run"]
 
 
 @pytest.mark.asyncio

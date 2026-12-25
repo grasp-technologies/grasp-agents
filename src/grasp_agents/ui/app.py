@@ -21,13 +21,14 @@ import asyncio
 import contextlib
 import hashlib
 import re
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from rich.align import Align
 from rich.console import Group
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
 from textual.css.query import NoMatches
 from textual.events import Key, Paste
@@ -236,6 +237,12 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     }
     """
 
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+        ("ctrl+l", "toggle_follow", "Follow latest"),
+        ("escape", "interrupt", "Interrupt run"),
+    ]
+
     def __init__(
         self,
         events: AsyncIterator[Event[Any]]
@@ -443,19 +450,15 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await self._restore_session()
         if self._ga_events is not None:
             self._ga_worker = self._consume()
-        # Letters are typed into the prompt where there is one.
-        quit_key, follow_key = (
-            ("ctrl+q", "ctrl+l") if self._ga_has_prompt else ("q", "f")
-        )
-        self.bind(quit_key, "quit", description="Quit")
-        self.bind(follow_key, "toggle_follow", description="Follow latest")
-        self.bind("escape", "interrupt", description="Interrupt run")
         if self._ga_on_submit is not None:
             # Interactive only — bound here (not in class BINDINGS) so monitor
             # mode shows no dead rollback key in the footer.
             self.bind("ctrl+r", "rollback", description="Rollback")
         if self._ga_has_prompt:
             self.query_one("#prompt", PromptArea).focus()
+        else:
+            self.bind("q", "quit", show=False)
+            self.bind("f", "toggle_follow", show=False)
         if self._ga_approval_store is not None:
             self._consume_approvals()
 

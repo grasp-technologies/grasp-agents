@@ -80,9 +80,9 @@ then link to things in your application, in a scheme of your own
 
 Keys: `ctrl+q` quit · `ctrl+l` toggle follow-latest · `esc` interrupt the
 running turn · click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command
-palette (theme switch). An app without a prompt has `q` and `f` for the first
-two. In one with a prompt, what you type or paste goes to it, wherever you
-clicked last.
+palette (theme switch). In an app without a prompt, plain `q` and `f` do the
+first two as well. In one with a prompt, what you type or paste goes to it,
+wherever you clicked last.
 
 ## Tool approvals
 
