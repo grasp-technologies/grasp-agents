@@ -27,6 +27,7 @@ from grasp_agents.durability import (
 )
 from grasp_agents.session_context import SessionContext
 from grasp_agents.types.content import OutputMessageText
+from grasp_agents.types.events import Event, OutputMessageItemEvent
 from grasp_agents.types.items import InputMessageItem, OutputMessageItem
 from grasp_agents.types.message import CONTROL_PRIORITY, TeamMessage
 from grasp_agents.ui.app import GraspAgentsApp
@@ -85,6 +86,23 @@ async def test_restores_transcripts_into_panes() -> None:
         assert app._ga_status["researcher"] == "idle"
         # user message + turn rule + answer + "restored session" rule
         assert len(app._ga_panes["lead"].children) == 4
+
+
+@pytest.mark.asyncio
+async def test_filter_event_applies_to_restored_history() -> None:
+    ctx, store = _make_ctx()
+    await _seed_transcript(store, ctx.session_key, "lead")
+
+    def hide_answers(event: Event[Any]) -> Event[Any] | None:
+        return None if isinstance(event, OutputMessageItemEvent) else event
+
+    app = GraspAgentsApp(
+        on_post=_noop_post, agents=["lead"], ctx=ctx, filter_event=hide_answers
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # user message + "restored session" rule: no answer, so no turn rule either
+        assert len(app._ga_panes["lead"].children) == 2
 
 
 @pytest.mark.asyncio

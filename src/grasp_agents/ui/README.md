@@ -78,6 +78,13 @@ A click opens a web link in the browser. To open links your own way, pass
 then link to things in your application, in a scheme of your own
 (`[the note](notes:42)`). An error it raises is shown as a notification.
 
+**Hiding what only the agent should see.** `filter_event=` gets every event before
+it is drawn, restored history included, and returns the event to show. It can change
+a copy of it (`event.model_copy(update=...)`), or return `None` to leave it out. With
+it, a quiz the agent writes in a tool call can stay unsolved on screen. The agent and
+the stored session keep the event as it was, and so does the approval dialog, which
+always shows a call's arguments in full.
+
 Keys: `ctrl+q` quit · `ctrl+l` toggle follow-latest · `esc` interrupt the
 running turn · click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command
 palette (theme switch). In an app without a prompt, plain `q` and `f` do the

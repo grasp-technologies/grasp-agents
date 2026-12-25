@@ -18,9 +18,18 @@ pytest.importorskip("textual")
 from textual.events import MouseScrollUp
 from textual.widgets import ContentSwitcher, Tab
 
-from grasp_agents.types.content import OutputMessageText
-from grasp_agents.types.events import Event, OutputMessageItemEvent
-from grasp_agents.types.items import OutputMessageItem
+from grasp_agents.types.content import OutputMessageText, ReasoningSummary
+from grasp_agents.types.events import (
+    Event,
+    OutputMessageItemEvent,
+    ReasoningItemEvent,
+    ToolCallItemEvent,
+)
+from grasp_agents.types.items import (
+    FunctionToolCallItem,
+    OutputMessageItem,
+    ReasoningItem,
+)
 from grasp_agents.ui.app import (
     GraspAgentsApp,
     SelectableStatic,
@@ -55,6 +64,14 @@ def test_slug_distinguishes_colliding_sources() -> None:
 
 async def _drain(app: GraspAgentsApp) -> None:
     await app.wait_for_stream()
+
+
+def _list_text(app: GraspAgentsApp) -> list[str]:
+    """What every message on screen reads, one string each."""
+    return [
+        "\n".join(widget.render_line(y).text for y in range(widget.size.height))
+        for widget in app.query(SelectableStatic)
+    ]
 
 
 @pytest.mark.asyncio
@@ -264,3 +281,38 @@ async def test_bg_lifecycle_notices_route_to_launching_agent() -> None:
         await pilot.pause()
         assert len(app._ga_panes["lead"].children) == 2
         assert len(app._ga_panes["researcher"].children) == 0
+
+
+@pytest.mark.asyncio
+async def test_filter_event_decides_what_is_shown() -> None:
+    def hide_answer(event: Event[Any]) -> Event[Any] | None:
+        if isinstance(event, ReasoningItemEvent):
+            return None
+        if isinstance(event, ToolCallItemEvent):
+            call = event.data.model_copy(update={"arguments": '{"quiz": "hidden"}'})
+            return event.model_copy(update={"data": call})
+        return event
+
+    async def _events() -> AsyncIterator[Event[Any]]:
+        yield ReasoningItemEvent(
+            data=ReasoningItem(summary=[ReasoningSummary(text="I'll ask for 42.")]),
+            source="analyst",
+        )
+        yield ToolCallItemEvent(
+            data=FunctionToolCallItem(
+                call_id="c1", name="ask_quiz", arguments='{"quiz": "42"}'
+            ),
+            source="analyst",
+        )
+        yield _long_message(0)
+
+    app = GraspAgentsApp(_events(), filter_event=hide_answer)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        call, message = _list_text(app)
+
+    assert "ask_quiz" in call
+    assert "hidden" in call
+    assert "42" not in call
+    assert "message 0, line 0" in message
