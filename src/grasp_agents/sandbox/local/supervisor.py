@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, TypedDict
 from grasp_agents.sandbox.exec_backend import ExecChunk, ExecResult, TerminationReason
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping
+    from collections.abc import AsyncGenerator, Callable, Mapping
     from pathlib import Path
 
 
@@ -163,7 +163,7 @@ class ProcessSupervisor:
         *,
         stdin: bytes | None = None,
         limits: SupervisorLimits | None = None,
-    ) -> AsyncIterator[ExecChunk | ExecResult]:
+    ) -> AsyncGenerator[ExecChunk | ExecResult]:
         """
         Spawn ``spec`` and stream its output.
 
