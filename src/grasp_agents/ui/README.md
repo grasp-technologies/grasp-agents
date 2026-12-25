@@ -102,7 +102,8 @@ wherever you clicked last.
 Wire a `TuiApprovalStore` onto the run context and register the approval gate;
 the app then pops a small dialog whenever a gated tool call needs a decision —
 **once**, **session** (skip re-prompting for this tool), **always**, or **deny**
-(`esc` denies). With no dialog open, `esc` interrupts the whole turn instead.
+(`esc` denies). With no dialog open, `esc` interrupts the whole turn instead. The
+terminal's bell rings if the user is in another window when the dialog opens.
 
 Pass `persist_path` to keep **always** decisions across restarts — they're
 written to that JSON file and reloaded on next launch (the store is otherwise

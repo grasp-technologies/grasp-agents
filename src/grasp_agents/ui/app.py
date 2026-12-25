@@ -826,6 +826,8 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             still = await store.list_pending(pending.session_key)
             if not any(p.call_id == pending.call_id for p in still):
                 continue
+            if not self.app_focus:
+                self.bell()
             decision = await self.push_screen_wait(ApprovalScreen(pending))
             await store.resolve(pending.session_key, pending.call_id, decision)
 
