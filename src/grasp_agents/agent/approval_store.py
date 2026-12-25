@@ -116,7 +116,7 @@ class PendingApproval:
 
 
 if TYPE_CHECKING:
-    ApprovalKeyFn = Callable[[FunctionToolCallItem], str]
+    ApprovalKeyFn = Callable[[FunctionToolCallItem], str | None]
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +349,8 @@ def build_store_approval(
     ``tool_names`` restricts gating to named tools (all when ``None``).
     ``approval_key_fn`` controls the allowlist key (defaults to the
     tool name; use ``lambda c: f"{c.name}:{c.arguments}"`` for
-    per-arguments matching). ``timeout`` (seconds, per-call) denies
+    per-arguments matching). A call it returns ``None`` for runs
+    without approval. ``timeout`` (seconds, per-call) denies
     the call automatically if no decision arrives; ``None`` waits
     forever.
     """
@@ -375,6 +376,8 @@ def build_store_approval(
             if tool_names is not None and call.name not in tool_names:
                 continue
             approval_key = key_fn(call)
+            if approval_key is None:
+                continue
             if await store.is_pre_approved(approval_key, session_key=session_key):
                 continue
             pending = PendingApproval(
