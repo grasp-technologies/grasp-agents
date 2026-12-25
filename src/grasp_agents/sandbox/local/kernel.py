@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 # launch is then fast); 120s gives that first start headroom. Tunable per
 # environment via ``local_environment(kernel_startup_timeout=...)``.
 DEFAULT_KERNEL_STARTUP_TIMEOUT = 120.0
+# How long to wait for the kernel's answer before looking whether it still runs.
+_READINESS_CHECK_INTERVAL = 1.0
 DEFAULT_KILL_GRACE = 5.0
 # Bound the captured output of a single cell. Full outputs still land in the
 # notebook; these caps protect the in-memory collection + the model context.
@@ -183,7 +185,7 @@ class LocalKernel(KernelSession):
         client.load_connection_file()
         client.start_channels()
         try:
-            await client.wait_for_ready(timeout=self._startup_timeout)
+            await self._wait_until_ready(client, self._proc)
         except Exception as exc:
             with contextlib.suppress(Exception):
                 client.stop_channels()
@@ -215,6 +217,27 @@ class LocalKernel(KernelSession):
         if self._setup_code:
             with contextlib.suppress(Exception):
                 await self._run_setup(client, self._setup_code)
+
+    async def _wait_until_ready(
+        self, client: AsyncKernelClient, proc: asyncio.subprocess.Process
+    ) -> None:
+        """
+        Wait for as long as ``proc`` runs and the startup timeout allows. The client
+        alone gives a kernel up when it misses a heartbeat for about a second, which
+        one that is still starting does.
+        """
+        deadline = time.monotonic() + self._startup_timeout
+        while True:
+            left = deadline - time.monotonic()
+            try:
+                await client.wait_for_ready(
+                    timeout=min(left, _READINESS_CHECK_INTERVAL)
+                )
+            except RuntimeError:
+                if proc.returncode is not None or time.monotonic() >= deadline:
+                    raise
+            else:
+                return
 
     @staticmethod
     async def _run_setup(client: AsyncKernelClient, code: str) -> None:

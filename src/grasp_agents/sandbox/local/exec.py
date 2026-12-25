@@ -51,7 +51,7 @@ from .session import LocalExecSession
 from .supervisor import ExecSpec, ProcessSupervisor
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 
     from grasp_agents.sandbox.policy import SandboxPolicy
 
@@ -148,7 +148,7 @@ class LocalExecBackend(ExecBackend, SessionCapable, KernelCapable):
         out: list[str] = []
         err: list[str] = []
         terminal: ExecResult | None = None
-        async for item in self._supervisor.run(spec, stdin=stdin, limits=limits):
+        async for item in self._run_spec(spec, stdin=stdin, limits=limits):
             if isinstance(item, ExecChunk):
                 (out if item.stream == "stdout" else err).append(item.data)
             else:
@@ -168,8 +168,13 @@ class LocalExecBackend(ExecBackend, SessionCapable, KernelCapable):
     ) -> AsyncIterator[ExecChunk | ExecResult]:
         spec = self._build_spec(command, cwd=cwd, env=env)
         limits = self._limits_for(timeout)
-        async for item in self._supervisor.run(spec, stdin=stdin, limits=limits):
+        async for item in self._run_spec(spec, stdin=stdin, limits=limits):
             yield item
+
+    def _run_spec(
+        self, spec: ExecSpec, *, stdin: bytes | None, limits: SupervisorLimits
+    ) -> AsyncGenerator[ExecChunk | ExecResult]:
+        return self._supervisor.run(spec, stdin=stdin, limits=limits)
 
     # --- spec construction (the override point for confined backends) ------
 

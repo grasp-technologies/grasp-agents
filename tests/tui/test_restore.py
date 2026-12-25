@@ -17,6 +17,7 @@ pytest.importorskip("textual")
 from typing import Any
 
 from grasp_agents.agent.llm_agent import LLMAgent
+from grasp_agents.context.system_reminder import wrap_in_system_reminder
 from grasp_agents.durability import (
     AgentCheckpoint,
     InMemoryCheckpointStore,
@@ -26,6 +27,7 @@ from grasp_agents.durability import (
 )
 from grasp_agents.session_context import SessionContext
 from grasp_agents.types.content import OutputMessageText
+from grasp_agents.types.events import Event, OutputMessageItemEvent
 from grasp_agents.types.items import InputMessageItem, OutputMessageItem
 from grasp_agents.types.message import CONTROL_PRIORITY, TeamMessage
 from grasp_agents.ui.app import GraspAgentsApp
@@ -84,6 +86,23 @@ async def test_restores_transcripts_into_panes() -> None:
         assert app._ga_status["researcher"] == "idle"
         # user message + turn rule + answer + "restored session" rule
         assert len(app._ga_panes["lead"].children) == 4
+
+
+@pytest.mark.asyncio
+async def test_filter_event_applies_to_restored_history() -> None:
+    ctx, store = _make_ctx()
+    await _seed_transcript(store, ctx.session_key, "lead")
+
+    def hide_answers(event: Event[Any]) -> Event[Any] | None:
+        return None if isinstance(event, OutputMessageItemEvent) else event
+
+    app = GraspAgentsApp(
+        on_post=_noop_post, agents=["lead"], ctx=ctx, filter_event=hide_answers
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # user message + "restored session" rule: no answer, so no turn rule either
+        assert len(app._ga_panes["lead"].children) == 2
 
 
 @pytest.mark.asyncio
@@ -183,8 +202,12 @@ async def test_running_task_pane_stays_open_and_routed(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_prefills_queue_strip_from_pending_human_mail() -> None:
     ctx, _store = _make_ctx()
-    human = TeamMessage.from_text(
-        sender="user", to="lead", text="queued question", priority=CONTROL_PRIORITY
+    note = wrap_in_system_reminder("The report is open.", subject="viewer")
+    human = TeamMessage.from_input(
+        sender="user",
+        to="lead",
+        chat_inputs=["queued question", note],
+        priority=CONTROL_PRIORITY,
     )
     peer = TeamMessage.from_text(sender="writer", to="lead", text="peer note")
     await ctx.transport.post(human)
@@ -193,5 +216,5 @@ async def test_prefills_queue_strip_from_pending_human_mail() -> None:
     app = GraspAgentsApp(on_post=_noop_post, agents=["lead"], ctx=ctx)
     async with app.run_test() as pilot:
         await pilot.pause()
-        # Only the human's still-pending mail is listed as queued.
+        # Only the human's still-pending mail is listed as queued, by its text.
         assert [label for _, label in app._ga_queued] == ["queued question"]

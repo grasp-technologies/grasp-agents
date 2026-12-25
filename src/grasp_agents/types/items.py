@@ -30,7 +30,7 @@ from .content import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from .reasoning import OpenRouterReasoningDetails
 
@@ -198,6 +198,9 @@ class FunctionToolOutputItem(ResponseFunctionToolCallOutputItem):
     # True when this result carries a tool failure (a ``ToolErrorInfo``), so a UI
     # can flag it (e.g. a red border). Display-only; not sent to the provider.
     is_error: bool = False
+    # Names of the deferred tools this call loaded: the model can call them from
+    # this item on. Each provider tells its model in its own way.
+    loaded_tools: list[str] = Field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -474,6 +477,19 @@ type OutputItem = (
     ]
     | UnknownItem
 )
+
+
+def list_loaded_tools(items: Iterable[InputItem]) -> list[str]:
+    """Names of the deferred tools that ``items`` load, in load order."""
+    return list(
+        dict.fromkeys(
+            name
+            for item in items
+            if isinstance(item, FunctionToolOutputItem)
+            for name in item.loaded_tools
+        )
+    )
+
 
 ToolCallItem = Annotated[FunctionToolCallItem, Field(discriminator="type")]
 

@@ -33,7 +33,12 @@ from logging import getLogger
 from typing import TYPE_CHECKING, Any
 
 from grasp_agents.durability.checkpoints import AgentContextState
-from grasp_agents.types.items import FunctionToolCallItem
+from grasp_agents.tools.deferred import DeferredToolCatalog
+from grasp_agents.types.items import (
+    FunctionToolCallItem,
+    FunctionToolOutputItem,
+    list_loaded_tools,
+)
 
 from .context_window import ContextWindowManager
 from .deferred_effects import DeferredEffect, DeferredEffects
@@ -50,7 +55,7 @@ if TYPE_CHECKING:
     from grasp_agents.tools.bash_session import BashSessionHolder
     from grasp_agents.tools.file_edit.session_state import FileEditSessionState
     from grasp_agents.tools.notebook_exec import KernelHolder
-    from grasp_agents.types.items import InputMessageItem
+    from grasp_agents.types.items import InputItem, InputMessageItem
 
     from .background_tasks import BackgroundTaskManager, TaskNote
     from .llm_agent_transcript import LLMAgentTranscript
@@ -99,6 +104,9 @@ class AgentContext:
     # these — capability tools come from the child's own feature flags.
     explicit_tool_names: frozenset[str] = frozenset()
 
+    # The tools among ``tools`` that the model has to load before it can call them.
+    deferred_tools: DeferredToolCatalog = field(default_factory=DeferredToolCatalog)
+
     # Per-agent view over the session-shared skill catalog (``ctx.skills``). The
     # skills prompt section and the ``load_skill`` / ``list_skills`` tools read it
     # so this agent sees only its allowed skills. ``None`` = the full catalog.
@@ -116,6 +124,10 @@ class AgentContext:
     # Tool effects deferred to the next checkpoint (:meth:`defer_effect`), shared
     # by every per-call copy.
     effects: DeferredEffects = field(default_factory=DeferredEffects)
+
+    # Deferred tools loaded by calls whose result is not in the transcript yet,
+    # by call id (:meth:`load_tools`), shared by every per-call copy.
+    _pending_loads: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
 
     @property
     def transcript(self) -> LLMAgentTranscript:
@@ -158,6 +170,74 @@ class AgentContext:
         """
         self.effects.add(DeferredEffect(call_id=self._tool_call_id, run=effect))
 
+    def load_tools(self, names: Sequence[str]) -> list[str]:
+        """
+        Load deferred tools for the model: it can call them from its next step
+        on. ``names`` are deferred tools or groups of them.
+
+        For a tool that knows what the model needs next, e.g. one that opens a
+        document and loads the tools to work on it. Returns the names of the tools
+        that were not loaded yet. The load is recorded on the result of the tool
+        call this context was handed to, so it lasts as long as that result stays
+        in the transcript log: it survives compaction and a resume, and a rollback
+        or a transcript reset undoes it. Raises outside a tool call, for a name
+        that is not deferred, and once the call runs in the background, where its
+        result is already recorded.
+        """
+        call_id = self._tool_call_id
+        if call_id is None:
+            raise RuntimeError("Deferred tools are loaded from within a tool call.")
+        if any(
+            isinstance(m, FunctionToolOutputItem) and m.call_id == call_id
+            for m in self.transcript
+        ):
+            raise RuntimeError(
+                "A call that runs in the background can no longer load tools."
+            )
+        unknown = [name for name in names if name not in self.deferred_tools]
+        if unknown:
+            raise ValueError(f"Not deferred tools or groups: {', '.join(unknown)}")
+        loaded = list_loaded_tools(self.transcript)
+        added = [
+            tool
+            for tool in dict.fromkeys(
+                tool for name in names for tool in self.deferred_tools.resolve(name)
+            )
+            if tool not in loaded
+        ]
+        if added:
+            self._pending_loads.setdefault(call_id, []).extend(added)
+        return added
+
+    def take_pending_loads(self, call_id: str) -> list[str]:
+        """The deferred tools the call loaded, handed over to be put on its result."""
+        return self._pending_loads.pop(call_id, [])
+
+    def is_loaded(self, tool_name: str) -> bool:
+        """Whether the model can call the tool: a regular one, or a loaded one."""
+        return tool_name not in self.deferred_tools.tool_names or tool_name in (
+            list_loaded_tools(self.transcript)
+        )
+
+    def split_tools(
+        self, view: Sequence[InputItem]
+    ) -> tuple[dict[str, BaseTool[Any, Any, Any]], dict[str, BaseTool[Any, Any, Any]]]:
+        """
+        The ``tools`` and ``deferred_tools`` of a model request on ``view``.
+
+        A loaded tool stays among the deferred ones for as long as ``view`` holds
+        the result that loaded it, which keeps the provider's prompt cache valid.
+        Once compaction folds that result away, it is a regular tool.
+        """
+        folded_away = set(list_loaded_tools(self.transcript)) - set(
+            list_loaded_tools(view)
+        )
+        deferred = set(self.deferred_tools.tool_names) - folded_away
+        return (
+            {name: tool for name, tool in self.tools.items() if name not in deferred},
+            {name: tool for name, tool in self.tools.items() if name in deferred},
+        )
+
     def drop_orphaned_effects(self) -> None:
         """
         Drop pending effects whose tool call is no longer in the transcript —
@@ -182,6 +262,7 @@ class AgentContext:
         path: list[str] | None = None,
         max_background: int = 16,
         explicit_tool_names: frozenset[str] = frozenset(),
+        deferred_tools: DeferredToolCatalog | None = None,
         skill_filter: SkillFilter | None = None,
     ) -> AgentContext:
         """
@@ -236,6 +317,7 @@ class AgentContext:
             bg_tasks=bg_tasks,
             agent_name=agent_name,
             explicit_tool_names=explicit_tool_names,
+            deferred_tools=deferred_tools or DeferredToolCatalog(),
             session_holder=BashSessionHolder(),
             nb_kernel_holder=KernelHolder(context_id=nb_exec_context_id),
             ipy_kernel_holder=KernelHolder(context_id=ipy_exec_context_id),

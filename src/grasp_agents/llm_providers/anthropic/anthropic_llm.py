@@ -138,6 +138,9 @@ class AnthropicLLM(CloudLLM):
         {"bedrock", "bedrock_mantle", "vertex"}
     )
     _litellm_provider_aliases: ClassVar[Mapping[str, str]] = {"vertex": "vertex_ai"}
+    _deferred_tools_providers: ClassVar[frozenset[str]] = frozenset(
+        {"anthropic", "bedrock", "bedrock_mantle", "vertex"}
+    )
 
     llm_settings: AnthropicLLMSettings | None = None
 
@@ -260,14 +263,21 @@ class AnthropicLLM(CloudLLM):
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         tool_choice: ToolChoice | None = None,
         output_schema: type | None = None,
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         **extra_llm_settings: Any,
     ) -> ApiCallParams:
-        system, messages = items_to_provider_inputs(input)
+        system, messages = items_to_provider_inputs(
+            input, deferred_tools=deferred_tools or ()
+        )
 
-        api_tools: list[ToolParam | Any] | None = None
-        if tools:
-            strict = self.apply_tool_call_schema_via_provider
-            api_tools = [to_api_tool(tool, strict=strict) for tool in tools.values()]
+        # Every deferred tool is declared from the first request on: a tool added
+        # to the list during a conversation would invalidate the prompt cache.
+        strict = self.apply_tool_call_schema_via_provider
+        api_tools: list[ToolParam | Any] | None = [
+            to_api_tool(tool, strict=strict, deferred=deferred)
+            for deferred, declared in ((False, tools), (True, deferred_tools))
+            for tool in (declared or {}).values()
+        ] or None
 
         api_tool_choice: ToolChoiceParam | None = None
         if tool_choice is not None:

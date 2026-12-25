@@ -9,9 +9,12 @@ marker and run unsandboxed via ``uv run pytest -m integration``.
 
 from __future__ import annotations
 
+import asyncio
+import os
 import shutil
 import subprocess
 import sys
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -23,6 +26,7 @@ from grasp_agents.sandbox.kernel import (
     KernelCapable,
     KernelSession,
 )
+from grasp_agents.sandbox.local.kernel import KernelStartError, LocalKernel
 from grasp_agents.sandbox.policy import NetworkPolicy
 
 if TYPE_CHECKING:
@@ -30,10 +34,13 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
-# A 1x1 transparent PNG — lets us assert image capture without matplotlib.
-_PNG_B64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+_NEEDS_SRT_KERNELS = pytest.mark.skipif(
+    shutil.which("srt") is None or sys.platform == "linux",
+    reason="needs srt, which hosts no kernels on Linux",
 )
+
+# A 1x1 transparent PNG — lets us assert image capture without matplotlib.
+_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="  # ruff: ignore[line-too-long]
 
 
 async def _open(tmp_path: Path) -> KernelSession:
@@ -177,6 +184,53 @@ async def test_crash_restart_flags_reset(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Startup — a cold start can take far longer than the second for which Jupyter's
+# client goes without a heartbeat.
+# ---------------------------------------------------------------------------
+
+
+def _launch_late(
+    tmp_path: Path, command: str, *, startup_timeout: float = 30
+) -> LocalKernel:
+    """``command`` runs after a pause, with the connection file as ``$1``."""
+    return LocalKernel(
+        launch_argv=lambda connection_file: (
+            *("/bin/sh", "-c", f"sleep 2.5; {command}", "sh"),
+            connection_file,
+        ),
+        cwd=tmp_path,
+        env=os.environ,
+        startup_timeout=startup_timeout,
+    )
+
+
+async def test_a_slow_start_is_waited_for(tmp_path: Path) -> None:
+    kernel = _launch_late(
+        tmp_path, f'exec "{sys.executable}" -m ipykernel_launcher -f "$1"'
+    )
+    try:
+        _, result = await _collect(kernel, "print('up')")
+        assert result.status == "ok"
+    finally:
+        await kernel.close()
+
+
+async def test_a_start_that_fails_late_is_not_waited_out(tmp_path: Path) -> None:
+    kernel = _launch_late(tmp_path, "exit 1")
+    with pytest.raises(KernelStartError, match="exited during startup"):
+        async with asyncio.timeout(10):
+            await _collect(kernel, "print('up')")
+
+
+async def test_a_start_is_given_its_whole_timeout(tmp_path: Path) -> None:
+    kernel = _launch_late(tmp_path, "sleep 60", startup_timeout=4)
+    started = time.monotonic()
+    with pytest.raises(KernelStartError, match="not ready within 4"):
+        await _collect(kernel, "print('up')")
+    assert 4 <= time.monotonic() - started < 8
+
+
+# ---------------------------------------------------------------------------
 # Confinement — the kernel launches under the backend's sandbox wrapper. The
 # kernel's loopback ZMQ must be permitted by the profile, so these document
 # which (confinement, network) combinations actually allow a kernel.
@@ -213,7 +267,7 @@ async def test_kernel_under_seatbelt(tmp_path: Path) -> None:
         await kernel.close()
 
 
-@pytest.mark.skipif(shutil.which("srt") is None, reason="srt not installed")
+@_NEEDS_SRT_KERNELS
 async def test_kernel_under_srt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -243,14 +297,12 @@ async def test_kernel_under_srt(
         await kernel.close()
 
 
-@pytest.mark.skipif(shutil.which("srt") is None, reason="srt not installed")
+@_NEEDS_SRT_KERNELS
 async def test_provisioned_kernel_first_launch_succeeds_under_srt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A freshly-provisioned venv's *first* kernel launch under srt used to die
-    # ("kernel died before replying to kernel_info"): the cold first exec of the
-    # new interpreter races the readiness handshake. Provisioning now warms the
-    # venv's imports once, so the first launch succeeds with no prior exec.
+    # The first launch in a freshly provisioned venv is the slowest one: nothing
+    # but the provisioning's import warm-up has run its interpreter.
     monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
     monkeypatch.delenv("CLAUDE_TMPDIR", raising=False)
     env = local_environment(

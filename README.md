@@ -78,6 +78,9 @@ First-class integrations.
 - Terminal (`Bash`, persistent `BashSession`), REPL code execution (`RunPython`),
   and notebook tools (`RunCell` / `NotebookRead` / `NotebookEdit`).
 - MCP: tools, resources, and prompts.
+- Deferred tools: the system prompt lists tools by name and purpose, and the model
+  loads the ones a task needs. On OpenAI and Anthropic models a load keeps the
+  prompt cache.
 
 **Sandboxing**
 

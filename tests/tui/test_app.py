@@ -7,14 +7,47 @@ app derives, with zero rendering checks.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
 import pytest
 
 pytest.importorskip("textual")
 
+from textual.events import MouseScrollUp
 from textual.widgets import ContentSwitcher, Tab
 
-from grasp_agents.ui.app import GraspAgentsApp, _pane_id, _slug, _tab_id
+from grasp_agents.types.content import OutputMessageText, ReasoningSummary
+from grasp_agents.types.events import (
+    Event,
+    OutputMessageItemEvent,
+    ReasoningItemEvent,
+    ToolCallItemEvent,
+)
+from grasp_agents.types.items import (
+    FunctionToolCallItem,
+    OutputMessageItem,
+    ReasoningItem,
+)
+from grasp_agents.ui.app import (
+    GraspAgentsApp,
+    SelectableStatic,
+    _pane_id,
+    _slug,
+    _tab_id,
+)
 from grasp_agents.ui.demo import build_demo_events
+
+
+def _long_message(number: int) -> OutputMessageItemEvent:
+    text = "\n\n".join(f"message {number}, line {line}" for line in range(10))
+    return OutputMessageItemEvent(
+        data=OutputMessageItem(
+            status="completed", content=[OutputMessageText(text=text)]
+        ),
+        source="analyst",
+    )
 
 
 def test_slug_distinguishes_colliding_sources() -> None:
@@ -31,6 +64,14 @@ def test_slug_distinguishes_colliding_sources() -> None:
 
 async def _drain(app: GraspAgentsApp) -> None:
     await app.wait_for_stream()
+
+
+def _list_text(app: GraspAgentsApp) -> list[str]:
+    """What every message on screen reads, one string each."""
+    return [
+        "\n".join(widget.render_line(y).text for y in range(widget.size.height))
+        for widget in app.query(SelectableStatic)
+    ]
 
 
 @pytest.mark.asyncio
@@ -99,6 +140,50 @@ async def test_only_one_pane_visible_no_split() -> None:
         await pilot.pause()
         visible = [src for src, pane in app._ga_panes.items() if pane.display]
         assert visible == ["coordinator"], visible
+
+
+@pytest.mark.asyncio
+async def test_a_pane_follows_its_output_until_the_user_scrolls_away() -> None:
+    async def _events() -> AsyncIterator[Event[Any]]:
+        for number in range(6):
+            yield _long_message(number)
+        await go_on.wait()
+        yield _long_message(6)
+
+    go_on = asyncio.Event()
+    app = GraspAgentsApp(_events())
+    async with app.run_test(size=(80, 24)) as pilot:
+        while len(app.query(SelectableStatic)) < 6:
+            await pilot.pause()
+        await pilot.pause()
+        pane = app._ga_panes["analyst"]
+        assert pane.max_scroll_y > 0
+        assert pane.scroll_offset.y == pane.max_scroll_y
+
+        await pilot._post_mouse_events([MouseScrollUp], pane)
+        await pilot.pause()
+        read_from = pane.scroll_offset.y
+        go_on.set()
+        await _drain(app)
+        await pilot.pause()
+        assert read_from < pane.max_scroll_y
+        assert pane.scroll_offset.y == read_from
+
+
+@pytest.mark.asyncio
+async def test_output_that_fits_starts_at_the_top_of_its_pane() -> None:
+    async def _events() -> AsyncIterator[Event[Any]]:
+        yield _long_message(0)
+
+    app = GraspAgentsApp(_events())
+    async with app.run_test(size=(80, 60)) as pilot:
+        await _drain(app)
+        for height in (60, 20, 60):
+            await pilot.resize_terminal(80, height)
+            await pilot.pause()
+            pane = app._ga_panes["analyst"]
+            assert (pane.max_scroll_y > 0) == (height == 20)
+            assert pane.scroll_offset.y == pane.max_scroll_y
 
 
 @pytest.mark.asyncio
@@ -196,3 +281,38 @@ async def test_bg_lifecycle_notices_route_to_launching_agent() -> None:
         await pilot.pause()
         assert len(app._ga_panes["lead"].children) == 2
         assert len(app._ga_panes["researcher"].children) == 0
+
+
+@pytest.mark.asyncio
+async def test_filter_event_decides_what_is_shown() -> None:
+    def hide_answer(event: Event[Any]) -> Event[Any] | None:
+        if isinstance(event, ReasoningItemEvent):
+            return None
+        if isinstance(event, ToolCallItemEvent):
+            call = event.data.model_copy(update={"arguments": '{"quiz": "hidden"}'})
+            return event.model_copy(update={"data": call})
+        return event
+
+    async def _events() -> AsyncIterator[Event[Any]]:
+        yield ReasoningItemEvent(
+            data=ReasoningItem(summary=[ReasoningSummary(text="I'll ask for 42.")]),
+            source="analyst",
+        )
+        yield ToolCallItemEvent(
+            data=FunctionToolCallItem(
+                call_id="c1", name="ask_quiz", arguments='{"quiz": "42"}'
+            ),
+            source="analyst",
+        )
+        yield _long_message(0)
+
+    app = GraspAgentsApp(_events(), filter_event=hide_answer)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        call, message = _list_text(app)
+
+    assert "ask_quiz" in call
+    assert "hidden" in call
+    assert "42" not in call
+    assert "message 0, line 0" in message

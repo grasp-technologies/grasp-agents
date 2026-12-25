@@ -76,13 +76,12 @@ _TERMINAL_EVENT_TYPES = frozenset(
     {"response.completed", "response.incomplete", "response.failed"}
 )
 
-# Caller-appended tool-output item types (user / system messages are matched
-# by role below). ``function_call_output`` is the only one the framework emits
-# (``FunctionToolOutputItem.type``). If other caller-output round-trips are
-# ever routed through this provider (computer-use, custom tools, MCP approval),
-# add their types here too — otherwise the backward walk stops too early and
-# drops a trailing output, which the API rejects.
-_NEW_INPUT_ITEM_TYPES = frozenset({"function_call_output"})
+# Caller-appended item types (user / system messages are matched by role
+# below): a tool's output, and the tools that output loaded. If other
+# caller-output round-trips are ever routed through this provider (computer-use,
+# custom tools, MCP approval), add their types here too — otherwise the backward
+# walk stops too early and drops a trailing output, which the API rejects.
+_NEW_INPUT_ITEM_TYPES = frozenset({"function_call_output", "additional_tools"})
 
 
 def _items_after_last_response(
@@ -162,6 +161,9 @@ class OpenAIResponsesLLM(CloudLLM):
     _native_api_key_env_vars: ClassVar[tuple[str, ...]] = ("OPENAI_API_KEY",)
     _cloud_platforms: ClassVar[frozenset[str]] = frozenset(
         {"azure", "bedrock", "bedrock_mantle"}
+    )
+    _deferred_tools_providers: ClassVar[frozenset[str]] = frozenset(
+        {"openai", "bedrock", "bedrock_mantle"}
     )
 
     llm_settings: OpenAIResponsesLLMSettings | None = None
@@ -243,13 +245,14 @@ class OpenAIResponsesLLM(CloudLLM):
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         tool_choice: ToolChoice | None = None,
         output_schema: Any | None = None,
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         previous_response_id: str | None = None,
         conversation: ResponsesConversation | None = None,
         **extra_llm_settings: Any,
     ) -> ResponsesApiCallParams:
+        strict = self.apply_tool_call_schema_via_provider
         api_tools: list[ResponsesToolParam] | None = None
         if tools:
-            strict = self.apply_tool_call_schema_via_provider
             api_tools = [to_api_tool(tool, strict=strict) for tool in tools.values()]
 
         api_tool_choice: ResponseToolChoice | None = None
@@ -268,7 +271,13 @@ class OpenAIResponsesLLM(CloudLLM):
         # thread them as first-class params (next to input/tools), so they
         # reach the API call directly rather than via the settings bag.
         api_kwargs: ResponsesApiCallParams = ResponsesApiCallParams(
-            api_input=items_to_provider_inputs(input),
+            api_input=items_to_provider_inputs(
+                input,
+                deferred_tools={
+                    name: to_api_tool(tool, strict=strict)
+                    for name, tool in (deferred_tools or {}).items()
+                },
+            ),
             api_tools=api_tools,
             api_tool_choice=api_tool_choice,
             previous_response_id=previous_response_id,

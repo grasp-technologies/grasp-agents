@@ -547,6 +547,52 @@ async def test_summary_request_extends_the_agents_own_request(
 
 
 @pytest.mark.asyncio
+async def test_a_tool_whose_load_is_folded_away_becomes_a_regular_tool() -> None:
+    @dataclass(frozen=True)
+    class _NativeLLM(_RecordingLLM):
+        """Loads deferred tools itself, and records them."""
+
+        @property
+        def loads_deferred_tools(self) -> bool:
+            return True
+
+        async def _generate_response_once(self, input: Any, **kwargs: Any) -> Response:
+            deferred_tools = kwargs.pop("deferred_tools", None) or {}
+            response = await super()._generate_response_once(input, **kwargs)
+            self.calls[-1].deferred_tools = list(deferred_tools)  # type: ignore[attr-defined]
+            return response
+
+    llm = _NativeLLM(
+        responses_queue=[
+            _tool_call_response("load_tools", '{"names": ["big"]}', "c1"),
+            _tool_call_response("big", "{}", "c2"),
+            _tool_call_response("big", "{}", "c3"),
+            _text_response("SUMMARY"),
+            _text_response("done"),
+        ]
+    )
+    agent = LLMAgent[str, str, None](
+        name="a",
+        ctx=SessionContext(),
+        llm=llm,
+        deferred_tools=[_BigTool()],
+        enable_compaction=True,
+        compactor=Compactor(budget=_budget(1000), keep_recent_rounds=1),
+    )
+    out = await agent.run("go")
+    assert out.payloads[0] == "done"
+
+    calls = llm.calls  # type: ignore[attr-defined]
+    *before, summary_call, after = [
+        (list(c.tools), c.deferred_tools, _is_summary_request(c.input)) for c in calls
+    ]
+    assert before == [(["load_tools"], ["big"], False)] * 3
+    assert summary_call == (["load_tools"], ["big"], True)
+    assert after == (["load_tools", "big"], [], False)
+    assert agent.agent_ctx.is_loaded("big")
+
+
+@pytest.mark.asyncio
 async def test_summary_call_reaches_usage_hooks_but_no_llm_hooks() -> None:
     llm = _RecordingLLM(
         responses_queue=[

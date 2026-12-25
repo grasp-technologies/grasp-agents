@@ -6,7 +6,9 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Static
+from textual.events import Paste
+from textual.widgets import Static, Tab
+from textual.widgets._footer import FooterKey
 
 from grasp_agents.types.content import OutputMessageText
 from grasp_agents.types.events import (
@@ -18,7 +20,7 @@ from grasp_agents.types.events import (
     UserMessageEvent,
 )
 from grasp_agents.types.items import InputMessageItem, OutputMessageItem
-from grasp_agents.ui.app import GraspAgentsApp, PromptArea
+from grasp_agents.ui.app import GraspAgentsApp, OutputPane, PromptArea
 
 
 async def _fake_agent(text: str):
@@ -46,6 +48,37 @@ async def test_interactive_submit_runs_agent() -> None:
         await pilot.pause()
         assert "analyst" in app._ga_panes
         assert app._ga_status.get("analyst") == "done"
+
+
+@pytest.mark.asyncio
+async def test_typing_reaches_the_prompt_from_anywhere() -> None:
+    app = GraspAgentsApp(on_submit=_fake_agent, agents=["analyst"])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        prompt = app.query_one("#prompt", PromptArea)
+        for place in (OutputPane, Tab):
+            await pilot.click(place)
+            assert not prompt.has_focus
+            await pilot.press("q", "u", "f")
+            app.post_message(Paste(" 1 2"))
+            await pilot.pause()
+            assert prompt.has_focus
+            assert prompt.text == "quf 1 2"
+            prompt.text = ""
+
+        await pilot.press("ctrl+l")
+        assert app._ga_follow is True
+        assert not prompt.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_submit", [_fake_agent, None])
+async def test_footer_shows_the_keys_from_the_start(on_submit) -> None:
+    app = GraspAgentsApp(on_submit=on_submit, agents=["analyst"])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        shown = [key.description for key in app.query(FooterKey)]
+        assert shown[:3] == ["Quit", "Follow latest", "Interrupt run"]
 
 
 @pytest.mark.asyncio
@@ -125,6 +158,32 @@ async def test_on_post_queues_submissions_until_taken() -> None:
         )
         await pilot.pause()
         assert [label for _, label in app._ga_queued] == ["second"]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_message_does_not_stop_the_pane_from_following() -> None:
+    # The strip that lists the queue takes rows away from the pane.
+    async def on_post(text: str) -> None:
+        del text
+
+    def message(text: str) -> UserMessageEvent:
+        item = InputMessageItem.from_text(text, role="user")
+        return UserMessageEvent(data=item, source="user", destination="lead")
+
+    app = GraspAgentsApp(on_post=on_post, main_agent="lead")
+    async with app.run_test() as pilot:
+        await app._feed(message("\n".join(f"line {line}" for line in range(60))))
+        await pilot.pause()
+        pane = app._ga_panes["lead"]
+        assert pane.scroll_offset.y == pane.max_scroll_y > 0
+
+        app.query_one("#prompt", PromptArea).text = "hi"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.query_one("#queued-strip", Static).display
+        await app._feed(message("hi"))
+        await pilot.pause()
+        assert pane.scroll_offset.y == pane.max_scroll_y
 
 
 @pytest.mark.asyncio

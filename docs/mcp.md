@@ -16,7 +16,7 @@ Install the `mcp` extra: `pip install "grasp_agents[mcp]"`.
 | `MCPClient` | `mcp/client.py` | Connection to one server; tool discovery; prompts |
 | `MCPServerStdio(command, args=[], env=None)` | `mcp/client.py` | Launch a server subprocess over stdio |
 | `MCPServerSSE(url)` | `mcp/client.py` | Connect to a server over SSE |
-| `MCPClientSpec(client, include=None, exclude=None)` | `mcp/spec.py` | Per-agent tool filter |
+| `MCPClientSpec(client, include=None, exclude=None, defer=False)` | `mcp/spec.py` | Per-agent tool filter, and whether the tools are deferred |
 | `MCPTool` | `mcp/tool.py` | One server tool as a `BaseTool` |
 | `MCPListResourcesTool`, `MCPReadResourceTool` | `mcp/resource.py` | `<server>_list_resources`, `<server>_read_resource` |
 | `make_mcp_instructions_section` | `mcp/section.py` | The `mcp_instructions` system-prompt section |
@@ -56,7 +56,9 @@ skipped with a logged error; the rest of the server still connects.
 by name: `include` is an allowlist, `exclude` a blocklist, both together apply
 the intersection. `include=set()` exposes no tools but still renders the
 server's instructions. Two specs may partition one client's tools between
-agents; the client's instructions are rendered once.
+agents; the client's instructions are rendered once. `defer=True` makes the
+spec's tools [deferred](deferred-tools.md): the model sees their names and
+descriptions and loads the ones a task needs.
 
 MCP tools are auto-attached: if one has the same name as an explicitly passed
 tool (or an earlier auto-attached one), it is skipped with a warning instead of

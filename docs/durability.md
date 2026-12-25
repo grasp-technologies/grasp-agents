@@ -105,7 +105,7 @@ A crash between steps leaves the filesystem and external artifacts at or after t
 
 ## Schema versioning
 
-`CURRENT_SCHEMA_VERSION` is 16 and the oldest loadable version is 13. Every record carries `schema_version`.
+`CURRENT_SCHEMA_VERSION` is 19 and the oldest loadable version is 13. Every record carries `schema_version`.
 
 - A record newer than the current version raises `CheckpointSchemaError`, and so does one below the floor.
 - A record that fails to parse for any other reason is logged and treated as missing.

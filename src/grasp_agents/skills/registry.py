@@ -232,7 +232,7 @@ class SkillRegistry:
         so the agent can tell a slash-command turn from a raw user message.
         """
         skill = self.get(name)
-        body = apply_invocation_args(skill.body, args)
+        body = apply_invocation_args(skill.render_body(), args)
         if not wrap:
             return body
         return wrap_in_system_reminder(

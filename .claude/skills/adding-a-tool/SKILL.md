@@ -91,6 +91,12 @@ or writes durable state.
   (`LLMAgent` raises at construction).
 - Group related tools behind a factory or toolkit (`bash_tools()`, `FileToolkit`)
   when they share configuration.
+- Tools an agent needs only for some tasks can be deferred: pass them as
+  `LLMAgent(deferred_tools=[ToolGroup(...)])` instead of `tools=`. Until it loads
+  them, the model sees only their names and the first paragraph of the
+  `description`, so that paragraph has to say what the tool is for. A tool that
+  knows what the model needs next loads it with `agent_ctx.load_tools([...])`. See
+  `docs/deferred-tools.md`.
 - Export the tool from its subpackage's `__all__`. Add it to the root
   `__init__.py` only if it is headline API.
 

@@ -45,7 +45,7 @@ agent = LLMAgent[str, str, None](
 
 **Verify, don't install.** `python=` selects the interpreter, and `packages=` are only checked at setup: a missing one raises with the install command to run, and your environment is never modified. `provision=True` instead creates a dedicated venv at `<first allowed root>/.venv` and installs into it. On E2B, bake packages into the template.
 
-Local kernels talk to their client over loopback. They work under `confinement="none"`, under `"srt"` (which permits local binding), and under `"seatbelt"` only with `network=ALL`. Seatbelt with `NONE` blocks the kernel's sockets.
+Local kernels talk to their client over loopback. They work under `confinement="none"`, under `"srt"` on macOS (which permits local binding), and under `"seatbelt"` only with `network=ALL`. Seatbelt with `NONE` blocks the kernel's sockets. On Linux, `srt` runs each command in a network namespace of its own, so opening a kernel there raises `KernelStartError`: leave out `RunPython` and `RunCell`, and let the agent run scripts with `Bash`.
 
 ## `RunPython`
 

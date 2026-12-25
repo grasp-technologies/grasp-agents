@@ -200,6 +200,56 @@ async def test_submit_unwraps_slash_command(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_skill_command_can_be_sent_as_typed(tmp_path: Path) -> None:
+    # For an agent that loads the skill itself, and the tools it names with it.
+    sink: list[str] = []
+    app = GraspAgentsApp(
+        on_submit=_recording_agent(sink),
+        main_agent="assistant",
+        ctx=SessionContext(state=None, skills=_make_skills(tmp_path)),
+        expand_skills=False,
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#prompt", PromptArea).insert("/pro")
+        await pilot.pause()
+        assert app.query_one("#skill-palette", SkillPalette).display is True
+        await pilot.press("enter")
+        app.query_one("#prompt", PromptArea).insert("fix this sentence")
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+
+        assert sink == ["/proofread fix this sentence"]
+
+
+@pytest.mark.asyncio
+async def test_a_skill_the_agent_cannot_load_is_always_sent_whole(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "publish"
+    folder.mkdir()
+    (folder / "SKILL.md").write_text(
+        "---\nname: publish\ndescription: Publish a post.\nmetadata:\n  grasp:\n"
+        "    disable_model_invocation: true\n---\nDo: $ARGUMENTS\n",
+        encoding="utf-8",
+    )
+    sink: list[str] = []
+    app = GraspAgentsApp(
+        on_submit=_recording_agent(sink),
+        main_agent="assistant",
+        ctx=SessionContext(state=None, skills=SkillRegistry.from_path(tmp_path)),
+        expand_skills=False,
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#prompt", PromptArea).insert("/publish the draft")
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+
+        assert "Do: the draft" in sink[0]
+
+
+@pytest.mark.asyncio
 async def test_escape_closes_palette(tmp_path: Path) -> None:
     skills = _make_skills(tmp_path)
     app = GraspAgentsApp(

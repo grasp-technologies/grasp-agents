@@ -652,6 +652,44 @@ class TestApprovalGate:
         # pre-approved — never enters the pending queue.
         assert resolved_ids == ["tc1"]
 
+    @pytest.mark.asyncio
+    async def test_a_call_without_a_key_runs_unasked(self):
+        _invocations.clear()
+        responses = [
+            _tool_call_response(
+                [("echo", '{"text":"safe"}', "tc1"), ("echo", '{"text":"rm"}', "tc2")]
+            ),
+            _text_response("done"),
+        ]
+        executor, _, _ = _make_executor(responses, tools=[EchoTool()])
+        store = LocalApprovalStore()
+
+        stop = asyncio.Event()
+        asked: list[str] = []
+
+        def decide(p: PendingApproval) -> ApprovalDecision:
+            asked.append(p.call_id)
+            return ApprovalDeny()
+
+        executor.before_tool_hooks = [  # type: ignore[assignment]
+            build_store_approval(
+                approval_key_fn=lambda c: None if "safe" in c.arguments else c.name
+            )
+        ]
+
+        ctx = SessionContext[None](approval_store=store, session_key="s1")
+        resolver = asyncio.create_task(
+            _auto_resolve(store, "s1", decide=decide, stop_event=stop)
+        )
+        try:
+            await _drain(executor, ctx)
+        finally:
+            stop.set()
+            await resolver
+
+        assert _invocations["echo"] == ["safe"]
+        assert asked == ["tc2"]
+
 
 class TestProtocolConformance:
     """LocalApprovalStore satisfies the ApprovalStore protocol."""

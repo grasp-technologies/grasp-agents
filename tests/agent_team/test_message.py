@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from grasp_agents.types.content import InputImage
 from grasp_agents.types.message import TeamMessage
 
 
@@ -26,3 +27,21 @@ def test_human_mail_renders_bare() -> None:
     # Human input reads as a plain user turn — no attribution fence.
     human = TeamMessage.from_text(sender="user", to="lead", text="hi team")
     assert human.to_chat_inputs() == ["hi team"]
+
+
+def test_input_of_several_parts_reaches_every_recipient_whole() -> None:
+    image = InputImage.from_url("https://example.com/plot.png")
+    human = TeamMessage.from_input(
+        sender="user", to=["lead", "writer"], chat_inputs=["what is", image]
+    )
+    singles = human.split_by_recipient()
+    assert [single.recipient for single in singles] == ["lead", "writer"]
+    assert [s.to_chat_inputs() for s in singles] == [["what is", image]] * 2
+
+
+def test_human_mail_keeps_its_parts_in_order() -> None:
+    image = InputImage.from_url("https://example.com/plot.png")
+    human = TeamMessage.from_input(
+        sender="user", to="lead", chat_inputs=["what is", image, "", "about?"]
+    )
+    assert human.to_chat_inputs() == ["what is", image, "about?"]

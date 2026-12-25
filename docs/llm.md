@@ -262,6 +262,12 @@ cache-write premium for nothing. OpenAI and Gemini cache shared prefixes on
 their own; on OpenAI the `prompt_cache_retention` setting (`"in_memory"` or
 `"24h"`) chooses how long, and the provider picks when it is unset.
 
+The tools come before the conversation in what a provider caches, so adding one
+during a conversation loses the cache. `generate_response(tools=...,
+deferred_tools=...)` avoids that where the provider can load tools
+mid-conversation; see
+[Deferred tools](deferred-tools.md#what-the-provider-receives).
+
 ## Model metadata, tokens, cost
 
 `llm.capabilities` (`ModelCapabilities`: `function_calling`, `vision`,
@@ -307,7 +313,9 @@ Subclass `CloudLLM` (a frozen dataclass) and:
 
 1. Set the ClassVars: `_settings_type` (your settings `TypedDict`, decorated
    with `@with_config(ConfigDict(extra="allow"))`), `_native_provider_name`,
-   `_native_api_key_env_vars`, `_cloud_platforms`, `_litellm_provider_aliases`.
+   `_native_api_key_env_vars`, `_cloud_platforms`, `_litellm_provider_aliases`,
+   and `_deferred_tools_providers` if the API can load tools during a
+   conversation (`_make_api_input` then gets `deferred_tools=`).
 2. In `__post_init__` (after `super().__post_init__()`), build the client for
    the selected `platform` or the resolved `api_provider`, and set
    `litellm_provider` to `self._resolve_litellm_provider()`.

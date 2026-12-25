@@ -30,7 +30,7 @@ from grasp_agents.types.events import (
 )
 from grasp_agents.types.message import USER_SENDER
 
-from ._event_render import PALETTE
+from ._event_render import PALETTE, split_input_attachments
 from ._widgets import SelectableStatic
 from .replay import history_events
 
@@ -38,7 +38,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
     from typing import Any
 
-    from textual.containers import VerticalScroll
     from textual.notifications import SeverityLevel
 
     from grasp_agents.durability.task_record import TaskRecord
@@ -46,6 +45,8 @@ if TYPE_CHECKING:
     from grasp_agents.session_context import SessionContext
     from grasp_agents.types.events import Event
     from grasp_agents.types.items import InputItem
+
+    from ._widgets import OutputPane
 
 # Restore caps: only the tail of each transcript / task log is replayed at
 # relaunch, so a long-lived session doesn't stall the launch.
@@ -64,7 +65,7 @@ class SessionRestoreMixin:
         _ga_on_post: Callable[[str], Awaitable[None]] | None
         _ga_post_seq: int
         _ga_queued: list[tuple[int, str]]
-        _ga_panes: dict[str, VerticalScroll]
+        _ga_panes: dict[str, OutputPane]
         _ga_last_kind: dict[str, str]
         _ga_task_panes: dict[tuple[str, str], str]
 
@@ -81,7 +82,7 @@ class SessionRestoreMixin:
         def _refresh_queue_strip(self) -> None: ...
         async def _ensure(
             self, source: str, *, status: str = "working"
-        ) -> VerticalScroll: ...
+        ) -> OutputPane: ...
         async def _feed(self, event: Event[Any]) -> None: ...
         async def _open_task_pane(self, event: BackgroundTaskLaunchedEvent) -> None: ...
         async def _close_task_pane(
@@ -92,7 +93,7 @@ class SessionRestoreMixin:
             failed: bool = False,
         ) -> None: ...
         async def _stream_task_log(
-            self, owner: str, pane: VerticalScroll, delta: str, at_bottom: bool
+            self, owner: str, pane: OutputPane, delta: str
         ) -> None: ...
 
     async def _restore_session(self) -> None:
@@ -137,7 +138,7 @@ class SessionRestoreMixin:
             await self._mount_restored_rule(name)
         if self._ga_on_post is not None:
             for message in pending:
-                label = message.text.strip()
+                label, _ = split_input_attachments(message.to_input_message())
                 if message.sender != USER_SENDER or not label:
                     continue
                 self._ga_post_seq += 1
@@ -192,10 +193,6 @@ class SessionRestoreMixin:
                 classes="ga-turn",
             )
         )
-        # Land on the latest content, like a live session: during mount the
-        # pane has no layout yet (an immediate scroll_end would no-op), so
-        # anchor it — pinned to the bottom until the user scrolls away.
-        pane.anchor()
 
     async def _restore_task_pane(self, agent: str, record: TaskRecord) -> None:
         """Rebuild one background task's log pane from its record + log file."""
@@ -209,9 +206,7 @@ class SessionRestoreMixin:
         key = self._ga_task_panes[agent, record.tool_call_id]
         log_text = await self._read_task_log(record.log_path)
         if log_text:
-            await self._stream_task_log(
-                key, self._ga_panes[key], log_text, at_bottom=True
-            )
+            await self._stream_task_log(key, self._ga_panes[key], log_text)
         # A RUNNING record stays open and routed: live resume either re-spawns
         # the task (its stream then lands here) or reports it interrupted in
         # the launcher's pane.
@@ -225,8 +220,6 @@ class SessionRestoreMixin:
                 note="✓ completed" if not failed else note,
                 failed=failed,
             )
-        pane = self._ga_panes[key]
-        pane.anchor()
 
     async def _read_task_log(self, path: str | None) -> str:
         """A task's mirrored log content, tail-capped; empty if unreadable."""

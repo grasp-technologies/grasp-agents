@@ -27,7 +27,7 @@ from grasp_agents.types.errors import (
     LLMResponseValidationError,
     LLMToolCallValidationError,
 )
-from grasp_agents.types.items import InputItem
+from grasp_agents.types.items import InputItem, list_loaded_tools
 from grasp_agents.types.llm_errors import LlmContentFilterError, LlmErrorTuple
 from grasp_agents.types.llm_events import (
     LlmEvent,
@@ -52,6 +52,32 @@ def _superseded_usage(
     if failed is None or failed.usage is None:
         return previous
     return failed.usage if previous is None else previous + failed.usage
+
+
+def _add_loaded_tools(
+    tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None,
+    deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None,
+    input_items: Sequence[InputItem],
+) -> Mapping[str, BaseTool[BaseModel, Any, Any]] | None:
+    """``tools``, then the deferred ones ``input_items`` load, in load order."""
+    if not deferred_tools:
+        return tools
+    loaded = {
+        name: deferred_tools[name]
+        for name in list_loaded_tools(input_items)
+        if name in deferred_tools
+    }
+    return {**(tools or {}), **loaded}
+
+
+def _as_kwargs(
+    deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None,
+) -> dict[str, Any]:
+    """
+    ``deferred_tools`` as a keyword argument when there are any, so that a subclass
+    can override a method that takes them without knowing of them.
+    """
+    return {"deferred_tools": deferred_tools} if deferred_tools else {}
 
 
 async def _aclose(stream: AsyncIterator[Any]) -> None:
@@ -89,6 +115,15 @@ class LLM(ABC):
         """Model capabilities from LiteLLM's database."""
         return get_model_capabilities(self.model_name, self.litellm_provider)
 
+    @property
+    def loads_deferred_tools(self) -> bool:
+        """
+        Whether this LLM takes ``deferred_tools`` in its requests and loads them
+        itself. Otherwise :meth:`generate_response` adds the loaded ones to
+        ``tools``.
+        """
+        return False
+
     # --- Abstract methods for subclasses ---
 
     @abstractmethod
@@ -121,6 +156,7 @@ class LLM(ABC):
         input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         output_schema: Any | None = None,
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
@@ -131,7 +167,7 @@ class LLM(ABC):
             provider=None,
             settings={**(self.llm_settings or {}), **extra_llm_settings},
             input_items=input,
-            tools=tools,
+            tools=_add_loaded_tools(tools, deferred_tools, input),
             tool_choice=tool_choice,
             output_schema=None,
         )
@@ -330,10 +366,26 @@ class LLM(ABC):
         input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         output_schema: Any | None = None,
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> Response:
+        """
+        Generate one response.
+
+        ``deferred_tools`` are tools the model can call from the first item of
+        ``input`` that lists them in its ``loaded_tools`` on. A provider that
+        supports loading tools during a conversation gets the load at that point,
+        which keeps its prompt cache valid; for any other, loaded tools are added to
+        ``tools``. A call to a deferred tool that is not loaded is returned as is,
+        for the caller to answer: its arguments are not validated.
+        """
+        callable_tools = _add_loaded_tools(tools, deferred_tools, input)
+        if deferred_tools and self.loads_deferred_tools:
+            extra_llm_settings["deferred_tools"] = deferred_tools
+        else:
+            tools = callable_tools
         max_validation = (
             self.retry_policy.validation_retries if self.retry_policy else 0
         )
@@ -351,7 +403,10 @@ class LLM(ABC):
                 )
                 response.superseded_usage = superseded
                 self._validate_response(
-                    response, tools=tools, output_schema=output_schema
+                    response,
+                    tools=callable_tools,
+                    output_schema=output_schema,
+                    **_as_kwargs(deferred_tools),
                 )
                 return response
 
@@ -376,10 +431,17 @@ class LLM(ABC):
         input: Sequence[InputItem],  # ruff: ignore[builtin-argument-shadowing]
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         output_schema: Any | None = None,
         tool_choice: ToolChoice | None = None,
         **extra_llm_settings: Any,
     ) -> AsyncIterator[LlmEvent]:
+        """Stream one response; the arguments are :meth:`generate_response`'s."""
+        callable_tools = _add_loaded_tools(tools, deferred_tools, input)
+        if deferred_tools and self.loads_deferred_tools:
+            extra_llm_settings["deferred_tools"] = deferred_tools
+        else:
+            tools = callable_tools
         max_validation = (
             self.retry_policy.validation_retries if self.retry_policy else 0
         )
@@ -401,7 +463,10 @@ class LLM(ABC):
                         attempt_response = event.response
                         attempt_response.superseded_usage = superseded
                         self._validate_response(
-                            attempt_response, tools=tools, output_schema=output_schema
+                            attempt_response,
+                            tools=callable_tools,
+                            output_schema=output_schema,
+                            **_as_kwargs(deferred_tools),
                         )
                     yield event
                     last_seq = event.sequence_number
@@ -492,6 +557,7 @@ class LLM(ABC):
         response: Response,
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         output_schema: Any | None = None,
     ) -> None:
         # Before any other check: a blocked response has no output to
@@ -500,7 +566,7 @@ class LLM(ABC):
         self._warn_refusal(response)
 
         if tools is not None:
-            self._validate_tool_calls(response, tools)
+            self._validate_tool_calls(response, tools, **_as_kwargs(deferred_tools))
 
         if output_schema is not None and not response.tool_call_items:
             try:
@@ -516,10 +582,13 @@ class LLM(ABC):
         self,
         response: Response,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]],
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
     ) -> None:
         available_tool_names = list(tools)
         failed: list[tuple[str, str, str]] = []  # (call_id, name, error)
         for tc in response.tool_call_items:
+            if tc.name not in tools and tc.name in (deferred_tools or {}):
+                continue
             if tc.name not in available_tool_names:
                 failed.append(
                     (

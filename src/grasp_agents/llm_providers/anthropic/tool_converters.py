@@ -19,24 +19,29 @@ from grasp_agents.tools.base import BaseTool, NamedToolChoice, ToolChoice
 
 
 def to_api_tool(
-    tool: BaseTool[BaseModel, Any, Any], strict: bool | None = None
+    tool: BaseTool[BaseModel, Any, Any],
+    strict: bool | None = None,
+    *,
+    deferred: bool = False,
 ) -> ToolParam:
-    if strict:
-        # ``transform_schema`` rewrites the schema into the strict-compatible
-        # subset (``additionalProperties: false`` everywhere; unsupported
-        # keywords folded into descriptions) — only apply it when strict
-        # mode is actually requested.
-        return ToolParam(
-            name=tool.name,
-            description=tool.description,
-            input_schema=transform_schema(tool.llm_in_type),
-            strict=True,
-        )
-    return ToolParam(
+    # ``transform_schema`` rewrites the schema into the strict-compatible
+    # subset (``additionalProperties: false`` everywhere; unsupported
+    # keywords folded into descriptions) — only apply it when strict
+    # mode is actually requested.
+    param = ToolParam(
         name=tool.name,
         description=tool.description,
-        input_schema=tool.llm_in_type.model_json_schema(),
+        input_schema=(
+            transform_schema(tool.llm_in_type)
+            if strict
+            else tool.llm_in_type.model_json_schema()
+        ),
     )
+    if strict:
+        param["strict"] = True
+    if deferred:
+        param["defer_loading"] = True
+    return param
 
 
 def to_api_tool_choice(tool_choice: ToolChoice) -> ToolChoiceParam:

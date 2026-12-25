@@ -51,6 +51,12 @@ submission is posted fire-and-forget (e.g. `MemberHost.submit_message` /
 listed above the prompt as *queued* until the member takes it at a turn
 boundary. See `grasp_agents.examples.tui.team_research`.
 
+`esc` closes that stream, and the next submission restarts it when `events` is a
+factory. To keep the stream going instead, for example because something other than
+the prompt also posts to the mailbox, pass `on_interrupt=`: a coroutine that stops
+the current turn and returns whether there was one to stop. With `on_rollback=`, a
+message can be rolled back once the member has taken it.
+
 **Relaunch = restore.** When the session ctx carries a checkpoint store,
 reopening the TUI over the same session path shows the state you closed it
 with (`restore_history=True`, the default): each agent's persisted transcript
@@ -66,16 +72,38 @@ per-generation usage/cost lines and streaming partials of an in-flight turn.
 `run_tui*` start the app's own event loop, so call them at module top level (not
 inside `asyncio.run`).
 
-Keys: `q` quit · `f` toggle follow-latest · `esc` interrupt the running turn ·
-click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command palette (theme
-switch).
+**Links.** Hovering over a link in a message or a tool result shows its address.
+A click opens a web link in the browser. To open links your own way, pass
+`on_open_link=`, a coroutine that gets the URL of every clicked link. Agents can
+then link to things in your application, in a scheme of your own
+(`[the note](notes:42)`). An error it raises is shown as a notification.
+
+**Skills.** Typing `/` lists the session's skills to choose from. A message that
+starts with one (`/proofread This are fine`) is sent as the skill's body, and shown
+that way. With `expand_skills=False` it is sent and shown as typed: the agent loads
+the skill itself, and the deferred tools that the skill names with it. A skill it
+cannot load (`disable_model_invocation`) is sent as its body all the same.
+
+**Hiding what only the agent should see.** `filter_event=` gets every event before
+it is drawn, restored history included, and returns the event to show. It can change
+a copy of it (`event.model_copy(update=...)`), or return `None` to leave it out. With
+it, a quiz the agent writes in a tool call can stay unsolved on screen. The agent and
+the stored session keep the event as it was, and so does the approval dialog, which
+always shows a call's arguments in full.
+
+Keys: `ctrl+q` quit · `ctrl+l` toggle follow-latest · `esc` interrupt the
+running turn · click a tab (or `←`/`→`) to focus an agent · `ctrl+p` command
+palette (theme switch). In an app without a prompt, plain `q` and `f` do the
+first two as well. In one with a prompt, what you type or paste goes to it,
+wherever you clicked last.
 
 ## Tool approvals
 
 Wire a `TuiApprovalStore` onto the run context and register the approval gate;
 the app then pops a small dialog whenever a gated tool call needs a decision —
 **once**, **session** (skip re-prompting for this tool), **always**, or **deny**
-(`esc` denies). With no dialog open, `esc` interrupts the whole turn instead.
+(`esc` denies). With no dialog open, `esc` interrupts the whole turn instead. The
+terminal's bell rings if the user is in another window when the dialog opens.
 
 Pass `persist_path` to keep **always** decisions across restarts — they're
 written to that JSON file and reloaded on next launch (the store is otherwise
@@ -194,6 +222,7 @@ uv run pytest tests/tui/test_snapshot.py --snapshot-update    # refresh SVG base
 - `test_app.py` / `test_interactive.py` — headless `App.run_test()` pilots:
   assert the panes / subagent nesting / status / pane-switching and the
   interactive input→run flow, all from fixed event streams.
+- `test_links.py` — clicking links, with a real mouse click on the rendered text.
 - `test_notebook.py` — the inline renderer + SVG screenshot helpers.
 - `test_snapshot.py` — `pytest-textual-snapshot` renders the whole screen to a
   committed SVG and auto-diffs it, so visual regressions fail CI without anyone

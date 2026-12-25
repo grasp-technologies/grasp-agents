@@ -30,9 +30,7 @@ async def _run_before(pilot: Pilot[None]) -> None:
     drain = getattr(pilot.app, "wait_for_stream", None)
     if drain is not None:
         await drain()
-    # Pin every pane to the top: with delay=0 the auto-scroll "at bottom" check
-    # races, leaving the active pane at a non-deterministic offset (different
-    # visible content → different SVG). Scrolling home makes the capture stable.
+    # The baseline shows the start of every pane.
     for pane in pilot.app.query(VerticalScroll):
         pane.scroll_home(animate=False)
     await pilot.pause()

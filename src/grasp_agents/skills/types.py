@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -77,6 +77,14 @@ class SkillFrontmatter(BaseModel):
     def inject_body(self) -> bool:
         return bool(self.grasp_metadata.get("inject_body", False))
 
+    @property
+    def tools(self) -> list[str]:
+        """Names of the tools and tool groups the skill works with."""
+        names = self.grasp_metadata.get("tools")
+        if not isinstance(names, list):
+            return []
+        return [str(name) for name in cast("list[object]", names)]
+
 
 @dataclass(frozen=True)
 class Skill:
@@ -105,6 +113,27 @@ class Skill:
     @property
     def inject_body(self) -> bool:
         return self.frontmatter.inject_body
+
+    @property
+    def tools(self) -> list[str]:
+        """
+        Names of the tools and tool groups the skill works with. ``load_skill``
+        loads the ones that are deferred.
+        """
+        return self.frontmatter.tools
+
+    def render_body(self) -> str:
+        """
+        The body for a model that gets it without ``load_skill``, which would have
+        loaded the skill's tools.
+        """
+        if not self.tools:
+            return self.body
+        return (
+            f"{self.body.rstrip()}\n\nThis skill works with these tools: "
+            f"{', '.join(self.tools)}. Load the ones on the <deferred_tools> list "
+            "with `load_tools` first."
+        )
 
 
 @dataclass(frozen=True)

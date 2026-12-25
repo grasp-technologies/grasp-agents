@@ -59,7 +59,9 @@ clone starts each call with an empty transcript.
 argument. `sys_prompt_builder` / `in_prompt_builder` can derive the child's
 prompts from the task prompt, the parent's transcript and the `ctx`. With
 `inherit_tools=True` the child also gets the parent's explicitly passed tools
-(never auto-attached capability tools or other `AgentTool`s).
+(never auto-attached capability tools or other `AgentTool`s). The parent's
+[deferred tools](deferred-tools.md) stay deferred in the child, next to the
+child's own `deferred_tools=`.
 
 **Event bubbling.** A foreground tool call runs through `run_stream`, so a
 sub-agent's events (its LLM deltas, tool calls, nested sub-agents) are yielded

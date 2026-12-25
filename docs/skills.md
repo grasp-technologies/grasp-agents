@@ -47,6 +47,7 @@ Proofread the user's text: fix grammar, spelling, and punctuation ...
 |---|---|
 | `disable_model_invocation: true` | Hidden from the catalog and refused by `load_skill`; still slash-invocable by a user |
 | `inject_body: true` | The body is appended to the system prompt after the catalog, so the model never needs to load it |
+| `tools: [name, ...]` | The tools and tool groups the skill works with. `load_skill` loads the ones that are [deferred](deferred-tools.md) |
 
 `allowed-tools` is shown to the model as a hint. It is not enforced; enforce
 tool permissions with a before-tool hook or approvals (see
@@ -77,7 +78,7 @@ with ctx:
   `<compatibility>` / `<allowed-tools>` when set), plus any `inject_body`
   bodies. The section renders nothing when `ctx.skills` is unset or no skill is
   visible.
-- the `load_skill(name)` tool.
+- the `load_skill(name, file=None)` tool.
 
 `skill_include` / `skill_exclude` build a `SkillFilter` for this agent only:
 `include` is an allowlist, `exclude` a blocklist, both apply the intersection,
@@ -94,9 +95,16 @@ sources mid-session (`refresh=True` → `SkillRegistry.refresh`).
 `load_skill(name)` re-reads the skill file from disk on each call, so edits to
 an existing skill's body are visible immediately. It returns the body with
 argument placeholders (`$ARGUMENTS`, `$NAME`) removed: a model-invoked skill
-applies to the user's request already in the conversation. An unknown, hidden
-or filtered-out name raises `SkillNotFoundError`, which the model sees as a tool
-error.
+applies to the user's request already in the conversation. It also loads the
+deferred tools the skill names under `metadata.grasp.tools`, and says which ones.
+An unknown, hidden or filtered-out name raises `SkillNotFoundError`, which the
+model sees as a tool error.
+
+A skill's folder can hold more text files, such as a long reference that only some
+tasks need. The body refers to them by their path in the folder
+(`references/forms.md`), and `load_skill(name, file="references/forms.md")` reads one.
+A path that is not in the folder, or a file that is not text, is a tool error; the
+error for an unknown path lists the skill's files.
 
 ## Slash commands
 
@@ -118,9 +126,16 @@ argument string) and `$NAME` placeholders (from a mapping, e.g.
 arguments appended as a `User input:` block instead. With `wrap=True` the
 message is wrapped in `<system-reminder subject="user invoked skill <name>">`,
 which the skill instructions tell the model to follow without calling
-`load_skill`. `match_invocation_wrapper(text)` returns the skill name of such a
+`load_skill`. The body of a skill that names its tools ends with a line that tells
+the model to load the deferred ones (`Skill.render_body`); an `inject_body` body
+does too. `match_invocation_wrapper(text)` returns the skill name of such a
 message, so a UI can render it as a command. The Textual TUI uses these
 helpers for its skills palette.
+
+A front-end can also send the line as it was typed. The skill instructions tell the
+model to load the skill that a message starting with `/<name>` names, which loads the
+skill's deferred tools in the same step. In the Textual TUI, `expand_skills=False`
+does that.
 
 ## Where skills come from
 
@@ -152,11 +167,13 @@ raises `SkillFormatError`.
 - No per-turn skill selection: `SkillRegistry.set_selector` stores a selector,
   but the catalog section always renders every visible skill.
 - `allowed-tools` is informational only.
+- A skill's scripts are not runnable through the tool: `load_skill` only reads
+  text.
 
 ## See also
 
 - [Memory](memory.md) (cross-session facts, as opposed to procedures),
-  [Security](security.md), [Hooks](hooks.md).
+  [Deferred tools](deferred-tools.md), [Security](security.md), [Hooks](hooks.md).
 - Code: `skills/`.
 - Examples: `src/grasp_agents/examples/tui/skills_copilot.py`,
   `src/grasp_agents/examples/tui/skills/`,
