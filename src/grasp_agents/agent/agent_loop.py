@@ -1248,8 +1248,9 @@ class AgentLoop[CtxT]:
         per-call :class:`ToolCallDecision`\ s. A :class:`RaiseToolException`
         anywhere aborts the batch; :class:`RejectToolContent` synthesizes
         a tool output and skips execution; otherwise the call runs
-        normally. A call to a deferred tool that is not loaded never reaches
-        the hook: its result loads the tool.
+        normally. The hook doesn't get calls that can't run: one that failed
+        validation has its result, and one to a deferred tool that is not
+        loaded gets a result that loads the tool.
         """
         unloaded_calls = {
             call.call_id
@@ -1257,7 +1258,11 @@ class AgentLoop[CtxT]:
             if not self._agent_ctx.is_loaded(call.name)
             and call.call_id not in self._skip_call_ids
         }
-        runnable_calls = [c for c in step.tool_calls if c.call_id not in unloaded_calls]
+        runnable_calls = [
+            call
+            for call in step.tool_calls
+            if call.call_id not in unloaded_calls | self._skip_call_ids
+        ]
 
         # The approval gate (or any before-tool hook) can park indefinitely;
         # bound it by the run deadline so ``run_timeout`` holds here too. On
@@ -1302,9 +1307,8 @@ class AgentLoop[CtxT]:
         for call in step.tool_calls:
             if call.call_id in self._skip_call_ids:
                 # ``query_llm`` already synthesized a tool_result for this
-                # call (argument-validation failure). A Reject decision here
-                # would append a second output for the same call_id — route
-                # it to the dispatcher, which consumes and skips it.
+                # call (argument-validation failure). The dispatcher consumes
+                # and skips it.
                 allowed_calls.append(call)
                 continue
 
