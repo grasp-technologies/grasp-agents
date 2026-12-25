@@ -7,14 +7,38 @@ app derives, with zero rendering checks.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
 import pytest
 
 pytest.importorskip("textual")
 
+from textual.events import MouseScrollUp
 from textual.widgets import ContentSwitcher, Tab
 
-from grasp_agents.ui.app import GraspAgentsApp, _pane_id, _slug, _tab_id
+from grasp_agents.types.content import OutputMessageText
+from grasp_agents.types.events import Event, OutputMessageItemEvent
+from grasp_agents.types.items import OutputMessageItem
+from grasp_agents.ui.app import (
+    GraspAgentsApp,
+    SelectableStatic,
+    _pane_id,
+    _slug,
+    _tab_id,
+)
 from grasp_agents.ui.demo import build_demo_events
+
+
+def _long_message(number: int) -> OutputMessageItemEvent:
+    text = "\n\n".join(f"message {number}, line {line}" for line in range(10))
+    return OutputMessageItemEvent(
+        data=OutputMessageItem(
+            status="completed", content=[OutputMessageText(text=text)]
+        ),
+        source="analyst",
+    )
 
 
 def test_slug_distinguishes_colliding_sources() -> None:
@@ -99,6 +123,50 @@ async def test_only_one_pane_visible_no_split() -> None:
         await pilot.pause()
         visible = [src for src, pane in app._ga_panes.items() if pane.display]
         assert visible == ["coordinator"], visible
+
+
+@pytest.mark.asyncio
+async def test_a_pane_follows_its_output_until_the_user_scrolls_away() -> None:
+    async def _events() -> AsyncIterator[Event[Any]]:
+        for number in range(6):
+            yield _long_message(number)
+        await go_on.wait()
+        yield _long_message(6)
+
+    go_on = asyncio.Event()
+    app = GraspAgentsApp(_events())
+    async with app.run_test(size=(80, 24)) as pilot:
+        while len(app.query(SelectableStatic)) < 6:
+            await pilot.pause()
+        await pilot.pause()
+        pane = app._ga_panes["analyst"]
+        assert pane.max_scroll_y > 0
+        assert pane.scroll_offset.y == pane.max_scroll_y
+
+        await pilot._post_mouse_events([MouseScrollUp], pane)
+        await pilot.pause()
+        read_from = pane.scroll_offset.y
+        go_on.set()
+        await _drain(app)
+        await pilot.pause()
+        assert read_from < pane.max_scroll_y
+        assert pane.scroll_offset.y == read_from
+
+
+@pytest.mark.asyncio
+async def test_output_that_fits_starts_at_the_top_of_its_pane() -> None:
+    async def _events() -> AsyncIterator[Event[Any]]:
+        yield _long_message(0)
+
+    app = GraspAgentsApp(_events())
+    async with app.run_test(size=(80, 60)) as pilot:
+        await _drain(app)
+        for height in (60, 20, 60):
+            await pilot.resize_terminal(80, height)
+            await pilot.pause()
+            pane = app._ga_panes["analyst"]
+            assert (pane.max_scroll_y > 0) == (height == 20)
+            assert pane.scroll_offset.y == pane.max_scroll_y
 
 
 @pytest.mark.asyncio
