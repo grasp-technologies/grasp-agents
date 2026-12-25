@@ -258,6 +258,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         main_agent: str | None = None,
         agents: Sequence[str | Processor[Any, Any, Any]] | None = None,
         ctx: SessionContext[Any] | None = None,
+        expand_skills: bool = True,
         restore_history: bool = True,
         background: AgentBackground | None = None,
     ) -> None:
@@ -302,7 +303,8 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_filter_event = filter_event
         self._ga_main = main_agent
         # Skill palette (interactive mode only): typing "/" opens a filtered
-        # picker; selecting one unwraps the skill into a user-message turn. The
+        # picker; selecting one unwraps the skill into a user-message turn, or
+        # leaves the loading to the agent (``expand_skills=False``). The
         # skills come from the session ``ctx`` — the same registry the agent
         # uses — never a separate copy that could drift from it.
         self._ga_ctx = ctx
@@ -312,6 +314,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_restore = restore_history
         skills = ctx.skills if ctx is not None else None
         self._ga_skills = skills
+        self._ga_expand_skills = expand_skills
         self._ga_palette: SkillPalette | None = (
             SkillPalette(skills.all)
             if (on_submit is not None or on_post is not None) and skills is not None
@@ -612,7 +615,12 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if self._ga_skills is None:
             return text
         parsed = parse_slash_command(text)
-        if parsed is None or self._ga_skills.get_optional(parsed.name) is None:
+        if parsed is None:
+            return text
+        skill = self._ga_skills.get_optional(parsed.name)
+        if skill is None:
+            return text
+        if not self._ga_expand_skills and not skill.disable_model_invocation:
             return text
         return self._ga_skills.render_invocation(
             parsed.name, args=parsed.args or None, wrap=True
@@ -1736,6 +1744,7 @@ def run_tui_interactive(
     events: AsyncIterator[Event[Any]]
     | Callable[[], AsyncIterator[Event[Any]]]
     | None = None,
+    expand_skills: bool = True,
     restore_history: bool = True,
 ) -> None:
     """
@@ -1784,6 +1793,12 @@ def run_tui_interactive(
     ``filter_event`` decides what the user sees of each event, restored history
     included. It returns the event to show, changed if need be, or ``None`` to
     leave it out.
+
+    A message that starts with a skill's name (``/proofread This are fine``) is sent
+    as the skill's body. With ``expand_skills=False`` it is sent as typed, and the
+    agent loads the skill with ``load_skill``, which also loads the deferred tools
+    the skill names. A skill the agent cannot load itself
+    (``disable_model_invocation``) is sent as its body all the same.
 
     ``agents`` pre-creates a pane per listed member at launch (idle status), so
     a team resuming a persisted session shows its whole roster before anyone
@@ -1836,6 +1851,7 @@ def run_tui_interactive(
         main_agent=main_agent,
         agents=agents,
         ctx=ctx,
+        expand_skills=expand_skills,
         restore_history=restore_history,
         background=background,
     )

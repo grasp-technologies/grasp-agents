@@ -78,6 +78,12 @@ A click opens a web link in the browser. To open links your own way, pass
 then link to things in your application, in a scheme of your own
 (`[the note](notes:42)`). An error it raises is shown as a notification.
 
+**Skills.** Typing `/` lists the session's skills to choose from. A message that
+starts with one (`/proofread This are fine`) is sent as the skill's body, and shown
+that way. With `expand_skills=False` it is sent and shown as typed: the agent loads
+the skill itself, and the deferred tools that the skill names with it. A skill it
+cannot load (`disable_model_invocation`) is sent as its body all the same.
+
 **Hiding what only the agent should see.** `filter_event=` gets every event before
 it is drawn, restored history included, and returns the event to show. It can change
 a copy of it (`event.model_copy(update=...)`), or return `None` to leave it out. With

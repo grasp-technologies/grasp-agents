@@ -43,6 +43,9 @@ or appended as a `User input:` block) — so you do **not** need to `load_skill`
 it. Treat it as the user's explicit request to apply that skill on this turn,
 and follow the body inside the tags.
 
+A user message that starts with a slash and a skill's name (`/<name> ...`) is the same
+request without the body: load that skill, and apply it to the rest of the message.
+
 ## Authoring skills
 
 Skills are **read-only** within a session. The catalog is loaded once at

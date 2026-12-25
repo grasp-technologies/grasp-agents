@@ -132,6 +132,11 @@ does too. `match_invocation_wrapper(text)` returns the skill name of such a
 message, so a UI can render it as a command. The Textual TUI uses these
 helpers for its skills palette.
 
+A front-end can also send the line as it was typed. The skill instructions tell the
+model to load the skill that a message starting with `/<name>` names, which loads the
+skill's deferred tools in the same step. In the Textual TUI, `expand_skills=False`
+does that.
+
 ## Where skills come from
 
 Skills are read from the host filesystem with `pathlib`, not through
