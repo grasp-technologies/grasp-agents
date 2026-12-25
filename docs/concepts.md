@@ -106,7 +106,7 @@ print(result.payloads[0].confidence)
 | LLM layer | `llm/`, `llm_providers/`, `rate_limiting/` | `anthropic`, `gemini`, `bedrock`, `vertex`, `all-llm-providers` |
 | Agent core | `agent/`, `processors/`, `context/` | — |
 | Composition | `workflow/`, `runner/`, `runtime/`, `agent_team/` (experimental) | — |
-| Tools | `tools/` (function tools, agent-as-tool, shell, code, notebooks, files) | `code-exec`, `notebook-edit`, `notebook` |
+| Tools | `tools/` (function tools, deferred tools, agent-as-tool, shell, code, notebooks, files) | `code-exec`, `notebook-edit`, `notebook` |
 | Storage and execution | `file_backend/`, `sandbox/` (local, Seatbelt, srt, E2B) | `e2b` |
 | Capabilities | `memory/`, `skills/`, `mcp/` | `mcp` |
 | Durability | `durability/`, `inbox.py`, `mailbox.py` | — |

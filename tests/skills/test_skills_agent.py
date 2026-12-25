@@ -15,7 +15,15 @@ from grasp_agents.skills import (
     list_skills,
     load_skill,
 )
+from grasp_agents.tools import ToolGroup
 from grasp_agents.types.events import ToolErrorInfo
+from grasp_agents.types.items import FunctionToolOutputItem
+from tests._helpers import (
+    AddTool,
+    MultiplyTool,
+    _text_response,
+    _tool_call_response,
+)
 from tests.durability.test_sessions import (  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateUsage]
     MockLLM,
 )
@@ -383,3 +391,65 @@ class TestListSkillsTool:
         second = await list_skills(refresh=True, ctx=ctx)
         assert isinstance(second, str)
         assert "<name>beta</name>" in second
+
+
+# ---------- Tools a skill works with ----------
+
+
+class TestSkillTools:
+    @staticmethod
+    def _make_agent(tmp_path: Path) -> LLMAgent[str, str, _State]:
+        _write_skill(
+            tmp_path,
+            "arithmetic",
+            "Calculate.",
+            body="Add first.",
+            extra_metadata={"grasp": {"tools": ["math", "Read"]}},
+        )
+        return LLMAgent[str, str, _State](
+            name="calc",
+            ctx=SessionContext(
+                state=_State(), skills=SkillRegistry.from_path(tmp_path)
+            ),
+            llm=MockLLM(
+                responses_queue=[
+                    _tool_call_response("load_skill", '{"name": "arithmetic"}', "c1"),
+                    _tool_call_response("load_skill", '{"name": "arithmetic"}', "c2"),
+                    _text_response("5"),
+                ]
+            ),
+            enable_skills=True,
+            deferred_tools=[
+                ToolGroup("math", "Arithmetic.", [AddTool(), MultiplyTool()])
+            ],
+        )
+
+    @pytest.mark.asyncio
+    async def test_loading_a_skill_loads_its_deferred_tools(
+        self, tmp_path: Path
+    ) -> None:
+        agent = self._make_agent(tmp_path)
+
+        await agent.run("2 + 3?")
+
+        first, second = (
+            m for m in agent.transcript if isinstance(m, FunctionToolOutputItem)
+        )
+        # "Read" is not a deferred tool of this agent, so there is nothing to load.
+        assert first.loaded_tools == ["add", "multiply"]
+        assert first.text == "Add first.\n\nLoaded with this skill: add, multiply."
+        assert second.loaded_tools == []
+        assert second.text == "Add first."
+
+    def test_a_body_given_without_load_skill_names_its_tools(
+        self, tmp_path: Path
+    ) -> None:
+        agent = self._make_agent(tmp_path)
+        assert agent.ctx.skills is not None
+
+        text = agent.ctx.skills.render_invocation("arithmetic", wrap=False)
+
+        assert text == (
+            "Add first.\n\nThis skill works with these tools: math, Read. Load the "
+            "ones on the <deferred_tools> list with `load_tools` first."
+        )

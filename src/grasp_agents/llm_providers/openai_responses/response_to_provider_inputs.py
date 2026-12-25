@@ -20,6 +20,9 @@ from openai.types.responses.response_function_web_search_param import (
     ResponseFunctionWebSearchParam,
 )
 from openai.types.responses.response_input_item_param import (
+    AdditionalTools as AdditionalToolsParam,
+)
+from openai.types.responses.response_input_item_param import (
     ResponseInputItemParam,
 )
 
@@ -34,7 +37,9 @@ from grasp_agents.types.items import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
+
+    from openai.types.responses.function_tool_param import FunctionToolParam
 
 # Fields added by grasp-agents that are NOT part of the OpenAI Responses API
 _GRASP_EXTENSION_FIELDS = {
@@ -44,6 +49,7 @@ _GRASP_EXTENSION_FIELDS = {
     "provider_specific_fields",
     "is_error",
     "cache_control",
+    "loaded_tools",
 }
 
 # The API rejects ``status`` on a reasoning input item ("Unknown parameter"),
@@ -101,7 +107,15 @@ def _scrub_part_fields(dumped: dict[str, Any]) -> None:
 
 def items_to_provider_inputs(
     items: Sequence[InputItem],
+    *,
+    deferred_tools: Mapping[str, FunctionToolParam] | None = None,
 ) -> list[ResponseInputItemParam]:
+    """
+    Convert ``items`` to Responses API input items. The result that first loads
+    one of ``deferred_tools`` is followed by its definition, in an
+    ``additional_tools`` item.
+    """
+    unloaded_tools = dict(deferred_tools or {})
     result: list[ResponseInputItemParam] = []
     for item in items:
         if isinstance(item, WebSearchCallItem):
@@ -121,6 +135,18 @@ def items_to_provider_inputs(
         if dumped.get("type") == "message":
             dumped.pop("id", None)
         result.append(cast("ResponseInputItemParam", dumped))
+        if isinstance(item, FunctionToolOutputItem):
+            loaded = [
+                unloaded_tools.pop(name)
+                for name in item.loaded_tools
+                if name in unloaded_tools
+            ]
+            if loaded:
+                result.append(
+                    AdditionalToolsParam(
+                        type="additional_tools", role="developer", tools=loaded
+                    )
+                )
     return result
 
 

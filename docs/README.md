@@ -36,6 +36,7 @@ Start with [Concepts](concepts.md).
 |---|---|
 | [MCP](mcp.md) | MCP client: tools, resources, prompts |
 | [Skills](skills.md) | `SKILL.md` format, loading and invocation |
+| [Deferred tools](deferred-tools.md) | Tools the model loads when a task needs them, and what each provider receives |
 | [Memory](memory.md) | Cross-session memory directory, its type taxonomy, and relevance selection |
 | [Security](security.md) | Trust model, untrusted-content fencing, secret handling |
 | [Evals](evals.md) | `grasp_agents.evals` and the `grasp-evals` CLI |

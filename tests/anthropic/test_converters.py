@@ -94,6 +94,7 @@ from grasp_agents.types.llm_events import (
     OutputMessageTextPartTextDelta as LlmTextDelta,
 )
 from grasp_agents.types.response import Response
+from tests._helpers import AddTool
 
 # ==== Helpers ====
 
@@ -740,6 +741,56 @@ class _WeatherTool(BaseTool[_WeatherInput, str, None]):
         return f"Weather in {inp.city}"
 
 
+class TestLoadedTools:
+    def _load(
+        self, call_id: str, *names: str, output: Any = "loaded"
+    ) -> FunctionToolOutputItem:
+        return FunctionToolOutputItem(
+            call_id=call_id, output=output, loaded_tools=list(names)
+        )
+
+    def _user_content(
+        self, *items: FunctionToolOutputItem, deferred_tools: tuple[str, ...]
+    ) -> list[Any]:
+        _, messages = items_to_anthropic_messages(items, deferred_tools=deferred_tools)
+        [message] = messages
+        return list(message["content"])
+
+    def test_the_result_refers_to_the_tools_and_its_output_follows(self) -> None:
+        content = self._user_content(
+            self._load("c1", "add", "multiply", "not_deferred"),
+            FunctionToolOutputItem(call_id="c2", output="5"),
+            deferred_tools=("add", "multiply"),
+        )
+
+        first, second, output = content
+        assert (first["tool_use_id"], second["tool_use_id"]) == ("c1", "c2")
+        assert first["content"] == [
+            {"type": "tool_reference", "tool_name": "add"},
+            {"type": "tool_reference", "tool_name": "multiply"},
+        ]
+        assert second["content"] == "5"
+        assert output == {"type": "text", "text": "loaded"}
+
+    def test_output_parts_follow_as_parts(self) -> None:
+        parts = [
+            InputText(text="see"),
+            InputImage.from_base64("aGk=", mime_type="image/png"),
+        ]
+
+        content = self._user_content(
+            self._load("c1", "add", output=parts), deferred_tools=("add",)
+        )
+
+        assert [block["type"] for block in content] == ["tool_result", "text", "image"]
+
+    def test_a_load_without_deferred_tools_is_an_ordinary_result(self) -> None:
+        [result] = self._user_content(self._load("c1", "add"), deferred_tools=())
+
+        assert result["type"] == "tool_result"
+        assert result["content"] == "loaded"
+
+
 class TestToolConverters:
     def test_to_api_tool(self):
         tool = _WeatherTool()
@@ -777,6 +828,31 @@ class TestToolConverters:
         assert api_tools is not None
         assert api_tools[0]["strict"] is True
         assert api_tools[0]["input_schema"]["additionalProperties"] is False
+
+    def test_deferred_tools_are_declared_after_the_regular_ones(self):
+        from grasp_agents.llm_providers.anthropic.anthropic_llm import AnthropicLLM
+
+        llm = AnthropicLLM(
+            model_name="claude-haiku-5-5",
+            api_provider={"name": "anthropic", "base_url": None, "api_key": "dummy"},
+        )
+        load = FunctionToolOutputItem(
+            call_id="c1", output="ok", loaded_tools=["get_weather"]
+        )
+        params = llm._make_api_input(
+            [load],
+            tools={"add": AddTool()},
+            deferred_tools={"get_weather": _WeatherTool()},
+        )
+
+        assert [
+            (tool["name"], tool.get("defer_loading"))
+            for tool in params.get("api_tools") or []
+        ] == [("add", None), ("get_weather", True)]
+        [message] = params["api_input"]
+        assert message["content"][0]["content"] == [
+            {"type": "tool_reference", "tool_name": "get_weather"}
+        ]
 
     def test_to_api_tool_choice_auto(self):
         result = to_api_tool_choice("auto")

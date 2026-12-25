@@ -271,8 +271,7 @@ class TestAgentToolBasics:
 
 
 class TestToolInheritance:
-    @pytest.mark.asyncio
-    async def test_inherit_tools_excludes_agent_tools(self) -> None:
+    def test_inherit_tools_excludes_agent_tools(self) -> None:
         @function_tool
         async def search(query: str) -> str:
             return f"results for {query}"
@@ -282,26 +281,24 @@ class TestToolInheritance:
             description="Another agent tool",
             llm=_make_child_llm("x"),
         )
-
         tool = AgentTool[None](
             name="sub",
             description="A subagent",
             llm=_make_child_llm("done"),
             inherit_tools=True,
         )
-        # Parent's sibling tools are passed in (from the call's AgentContext);
-        # both are "explicit" parent tools here.
-        resolved = tool._resolve_tools(
-            [search, other_agent_tool],  # type: ignore[list-item]
-            frozenset({"search", "other"}),
+        parent = LLMAgent[str, str, None](
+            name="parent",
+            llm=_make_child_llm("parent done"),
+            tools=[search, other_agent_tool, tool],
         )
-        assert resolved is not None
-        names = [t.name for t in resolved]
-        assert "search" in names
-        assert "other" not in names  # AgentTool excluded
 
-    @pytest.mark.asyncio
-    async def test_no_inheritance_when_disabled(self) -> None:
+        tools, deferred_tools = tool._resolve_tools(parent.agent_ctx)
+
+        assert tools == [search]
+        assert deferred_tools == []
+
+    def test_no_inheritance_when_disabled(self) -> None:
         @function_tool
         async def search(query: str) -> str:
             return f"results for {query}"
@@ -314,13 +311,14 @@ class TestToolInheritance:
         )
 
         resolved = tool._resolve_tools(
-            [search],  # type: ignore[list-item]
-            frozenset({"search"}),
+            _make_agent_ctx(
+                tools={"search": search}, explicit_tool_names=frozenset({"search"})
+            )
         )
-        assert resolved is None  # No own tools, inheritance disabled
 
-    @pytest.mark.asyncio
-    async def test_own_tools_take_precedence(self) -> None:
+        assert resolved == ([], [])
+
+    def test_own_tools_take_precedence(self) -> None:
         @function_tool(name="search")
         async def parent_search(query: str) -> str:
             return "parent"
@@ -333,48 +331,41 @@ class TestToolInheritance:
             name="sub",
             description="A subagent",
             llm=_make_child_llm("done"),
-            tools=[own_search],  # type: ignore[list-item]
+            tools=[own_search],
             inherit_tools=True,
         )
 
-        resolved = tool._resolve_tools(
-            [parent_search],  # type: ignore[list-item]
-            frozenset({"search"}),
+        tools, _ = tool._resolve_tools(
+            _make_agent_ctx(
+                tools={"search": parent_search},
+                explicit_tool_names=frozenset({"search"}),
+            )
         )
-        assert resolved is not None
-        # Only one "search" — own version wins
-        assert len(resolved) == 1
 
-    @pytest.mark.asyncio
-    async def test_parent_wiring_in_llm_agent(self) -> None:
-        """The parent loop's AgentContext exposes sibling tools to AgentTool."""
+        assert tools == [own_search]
 
+    def test_auto_attached_tools_are_not_inherited(self) -> None:
         @function_tool
-        async def helper(x: int) -> int:
-            return x + 1
+        async def search(query: str) -> str:
+            return f"results for {query}"
 
-        agent_tool = AgentTool[None](
+        tool = AgentTool[None](
             name="sub",
             description="A subagent",
             llm=_make_child_llm("done"),
             inherit_tools=True,
         )
-
         parent = LLMAgent[str, str, None](
             name="parent",
             llm=_make_child_llm("parent done"),
-            tools=[helper, agent_tool],  # type: ignore[list-item]
+            tools=[search, tool],
+            enable_skills=True,
         )
+        assert "load_skill" in parent.tools
 
-        # AgentTool resolves inherited tools from the parent's AgentContext.
-        resolved = agent_tool._resolve_tools(
-            list(parent._loop.agent_ctx.tools.values()),
-            parent._loop.agent_ctx.explicit_tool_names,
-        )
-        assert resolved is not None
-        names = [t.name for t in resolved]
-        assert "helper" in names
-        assert "sub" not in names  # Self excluded (AgentTool)
+        tools, _ = tool._resolve_tools(parent.agent_ctx)
+
+        assert tools == [search]
 
 
 class TestAgentToolWithParentAgent:
