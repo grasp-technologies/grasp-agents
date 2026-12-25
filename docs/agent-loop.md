@@ -159,7 +159,7 @@ for pending in await store.list_pending("user-42"):
 
 - The hook reads `ctx.approval_store`; with none set it allows everything.
 - All gated calls of a batch are submitted up front (so a UI can show them together), then awaited in order.
-- Scopes: `ONCE` remembers nothing; `SESSION` allowlists the `approval_key` for this `session_key`; `ALWAYS` allowlists it globally. The key defaults to the tool name; pass `approval_key_fn` for per-argument keys. The terminal UI's dialog shows such a key as what `SESSION` and `ALWAYS` cover, so word it for the person who decides (`use_tab on example.org`).
+- Scopes: `ONCE` remembers nothing; `SESSION` allowlists the `approval_key` for this `session_key`; `ALWAYS` allowlists it globally. The key defaults to the tool name; pass `approval_key_fn` for per-argument keys, and return `None` from it for a call that needs no approval. The terminal UI's dialog shows such a key as what `SESSION` and `ALWAYS` cover, so word it for the person who decides (`use_tab on example.org`).
 - `timeout` (seconds per call) auto-denies; `ApprovalDeny(reason=...)` becomes the tool result.
 - With `persist_path`, `LocalApprovalStore` writes both the `ALWAYS` and `SESSION` allowlists to that JSON file, so they survive a restart. A malformed file is ignored on load.
 - `ApprovalStore` is a `Protocol`; implement it to back pending requests and allowlists with your own storage.
