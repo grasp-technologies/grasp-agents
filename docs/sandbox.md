@@ -93,7 +93,7 @@ A path is confined on a surface only if that surface's plane enforces it. Under 
 |---|---|
 | `"none"` (default) | Plain subprocess. No OS isolation; `readonly_roots` and carve-outs are not enforced for commands; `network` is recorded, not enforced. `env_scrub` still applies. |
 | `"seatbelt"` | macOS `sandbox-exec` with a generated profile. Writes confined; reads broad minus denies; network all-or-nothing. Raises `RuntimeError` off macOS or without `sandbox-exec`. |
-| `"srt"` | Delegates to the `srt` sandbox runtime CLI (must be on `PATH`). Adds domain-allowlisted egress through its proxy. |
+| `"srt"` | Delegates to the `srt` sandbox runtime CLI (must be on `PATH`). Adds domain-allowlisted egress through its proxy. On Linux, a command whose sandbox could not be set up because another one in the same root was just ending is started again (`SrtExecBackend`). |
 | `"auto"` | macOS → `seatbelt`. Linux with `bwrap` on `PATH` → `bwrap`, which raises `NotImplementedError`. Anything else → `RuntimeWarning` and fallback to `none`. |
 | `"bwrap"` | Accepted by the type; raises `NotImplementedError` at construction. |
 

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -39,6 +40,7 @@ import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from grasp_agents.sandbox.exec_backend import ExecChunk, ExecResult
 from grasp_agents.sandbox.policy import NetworkPolicy
 
 from .exec import LocalExecBackend
@@ -46,12 +48,12 @@ from .kernel import KernelStartError
 from .supervisor import ExecSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncGenerator, Mapping
 
     from grasp_agents.sandbox.policy import SandboxPolicy
 
     from .kernel import LocalKernel
-    from .supervisor import ProcessSupervisor
+    from .supervisor import ProcessSupervisor, SupervisorLimits
 
 
 def _resolved(paths: tuple[Path, ...]) -> list[str]:
@@ -122,6 +124,36 @@ def srt_argv(srt_path: str, settings_path: str, command: str) -> tuple[str, ...]
     return (srt_path, "--settings", settings_path, "-c", command)
 
 
+# What bwrap says, before it runs anything, when a path it is to mount is gone.
+_NO_SANDBOX_PREFIX = "bwrap: Can't "
+_NO_SANDBOX = re.compile(rf"{_NO_SANDBOX_PREFIX}.+: No such file or directory\n")
+_SANDBOX_ATTEMPTS = 10
+
+
+async def _read_opening(
+    output: AsyncGenerator[ExecChunk | ExecResult],
+) -> list[ExecChunk | ExecResult]:
+    """Read ``output`` for as long as it could be bwrap's complaint."""
+    opening: list[ExecChunk | ExecResult] = []
+    complaint = ""
+    async for item in output:
+        opening.append(item)
+        if isinstance(item, ExecResult) or item.stream == "stdout":
+            break
+        complaint += item.data
+        if not complaint.startswith(_NO_SANDBOX_PREFIX[: len(complaint)]):
+            break
+    return opening
+
+
+def _lacks_sandbox(opening: list[ExecChunk | ExecResult]) -> bool:
+    *chunks, last = opening
+    if not isinstance(last, ExecResult) or last.returncode == 0:
+        return False
+    complaint = "".join(chunk.data for chunk in chunks if isinstance(chunk, ExecChunk))
+    return _NO_SANDBOX.fullmatch(complaint) is not None
+
+
 def _unlink_quietly(path: str) -> None:
     try:
         Path(path).unlink()
@@ -182,6 +214,29 @@ class SrtExecBackend(LocalExecBackend):
             env=self._merged_env(env),
             backend=self._name,
         )
+
+    async def _run_spec(
+        self, spec: ExecSpec, *, stdin: bytes | None, limits: SupervisorLimits
+    ) -> AsyncGenerator[ExecChunk | ExecResult]:
+        """
+        On Linux, each srt process puts placeholders for protected files into the
+        writable roots and removes them when it ends. A sandbox set up just then
+        misses one and does not come about. Its command has not run, so it is
+        started again.
+        """
+        for attempt in range(1, _SANDBOX_ATTEMPTS + 1):
+            output = super()._run_spec(spec, stdin=stdin, limits=limits)
+            try:
+                opening = await _read_opening(output)
+                if attempt < _SANDBOX_ATTEMPTS and _lacks_sandbox(opening):
+                    continue
+                for item in opening:
+                    yield item
+                async for item in output:
+                    yield item
+                return
+            finally:
+                await output.aclose()
 
     def _session_argv(self) -> tuple[str, ...]:
         # `-c /bin/sh` runs a persistent shell (reading stdin) under srt.

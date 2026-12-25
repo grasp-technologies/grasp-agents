@@ -247,6 +247,80 @@ async def test_a_readonly_root_inside_a_writable_one_is_protected(
     assert not (vendored / "out.txt").exists()
 
 
+def _write_srt(folder: Path, failures: int) -> str:
+    """A stand-in for srt whose first sandboxes, this many, don't come about."""
+    script = folder / "srt"
+    script.write_text(
+        f"""#!/bin/sh
+echo start >> {folder}/starts
+if [ $(wc -l < {folder}/starts) -le {failures} ]; then
+  printf "bwrap: " >&2
+  echo "Can't find source path /x/.gitconfig: No such file or directory" >&2
+  exit 1
+fi
+exec /bin/sh -c "$4"
+"""
+    )
+    script.chmod(0o755)
+    return str(script)
+
+
+@pytest.mark.parametrize(
+    ("failures", "command", "expected", "starts"),
+    [
+        (0, "echo a; echo b >&2; exit 3", ("a\n", "b\n", 3), 1),
+        (2, "echo a; echo b >&2; exit 3", ("a\n", "b\n", 3), 3),
+        # What the command itself says is no reason to run it twice.
+        (
+            0,
+            'echo "bwrap: Can\'t go on" >&2; exit 1',
+            ("", "bwrap: Can't go on\n", 1),
+            1,
+        ),
+    ],
+)
+async def test_a_command_whose_sandbox_did_not_come_about_is_started_again(
+    tmp_path: Path,
+    failures: int,
+    command: str,
+    expected: tuple[str, str, int],
+    starts: int,
+) -> None:
+    backend = SrtExecBackend(
+        policy=SandboxPolicy(allowed_roots=(tmp_path,)),
+        srt_path=_write_srt(tmp_path, failures),
+    )
+
+    result = await backend.execute(command)
+
+    assert (result.stdout, result.stderr, result.returncode) == expected
+    assert len((tmp_path / "starts").read_text().splitlines()) == starts
+
+
+async def test_a_sandbox_that_never_comes_about_is_reported(tmp_path: Path) -> None:
+    backend = SrtExecBackend(
+        policy=SandboxPolicy(allowed_roots=(tmp_path,)),
+        srt_path=_write_srt(tmp_path, 1000),
+    )
+
+    result = await backend.execute("echo a")
+
+    assert result.returncode == 1
+    assert result.stderr.startswith("bwrap: Can't find source path /x/.gitconfig")
+
+
+@pytest.mark.skipif(not _SRT_CAN_RUN, reason="srt cannot apply/run here")
+async def test_commands_run_side_by_side_in_one_folder(tmp_path: Path) -> None:
+    env = local_environment(allowed_roots=[tmp_path], confinement="srt")
+
+    async with env:
+        results = await asyncio.gather(
+            *(env.exec_backend.execute(f"echo {n}") for n in range(24))
+        )
+
+    assert [result.stdout for result in results] == [f"{n}\n" for n in range(24)]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="srt hosts kernels elsewhere")
 async def test_a_kernel_is_refused_on_linux(tmp_path: Path) -> None:
     backend = SrtExecBackend(
