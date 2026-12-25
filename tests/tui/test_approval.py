@@ -19,6 +19,8 @@ pytest.importorskip("textual")
 
 from collections.abc import AsyncIterator
 
+from textual.widgets import Static
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -113,6 +115,23 @@ async def test_dialog_pops_and_allow_resolves() -> None:
         await _wait(pilot, lambda: bool(sink))
         assert isinstance(sink[0], ApprovalAllow)
         assert sink[0].scope is ApprovalScope.ONCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [
+        ("delete_record", "for this tool"),
+        ("delete_record in [archive]", "for: delete_record in [archive]"),
+    ],
+)
+async def test_dialog_tells_what_an_approval_covers(key: str, shown: str) -> None:
+    app = _make_app([])
+    async with app.run_test() as pilot:
+        app.push_screen(ApprovalScreen(_pending("c0", key)))
+        await pilot.pause()
+        hint = app.screen.query_one("#approval-hint", Static)
+        assert shown in str(hint.render())
 
 
 @pytest.mark.asyncio
