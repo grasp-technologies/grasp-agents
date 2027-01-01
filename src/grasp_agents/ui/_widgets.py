@@ -18,7 +18,7 @@ from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.fuzzy import Matcher
 from textual.message import Message
@@ -194,6 +194,16 @@ class PromptArea(TextArea):
         self.styles.height = min(max(rows, 1), self._MAX_ROWS)
 
 
+class OutputPane(VerticalScroll):
+    """Keeps to the end of its output, unless the user scrolls up to read."""
+
+    def watch_show_vertical_scrollbar(self, overflows: bool) -> None:
+        # Only while it overflows: an anchor pushes output that fits to the lower edge.
+        self.anchor(overflows)
+        if not overflows:
+            self.scroll_home(animate=False, immediate=True)
+
+
 class SelectableStatic(Static):
     """
     A Static whose Rich content — Panels, Tables, Markdown — supports
@@ -206,7 +216,7 @@ class SelectableStatic(Static):
     paint a background-only highlight over the selected span — preserving each
     segment's own foreground so the text stays readable (the theme's
     ``screen--selection`` foreground is ``transparent``, which collapses to the
-    background if applied as text colour).
+    background if applied as text color).
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:

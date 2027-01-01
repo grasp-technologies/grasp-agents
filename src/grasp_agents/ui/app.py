@@ -28,9 +28,10 @@ from rich.console import Group
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
-from textual.binding import BindingType
-from textual.containers import Horizontal, VerticalScroll
+from textual.binding import Binding, BindingType
+from textual.containers import Horizontal
 from textual.css.query import NoMatches
+from textual.events import Key, Paste
 from textual.widgets import (
     ContentSwitcher,
     Footer,
@@ -106,6 +107,7 @@ from ._theme import (
 )
 from ._widgets import (
     FoldableStatic,
+    OutputPane,
     PromptArea,
     RollbackScreen,
     SelectableStatic,
@@ -210,7 +212,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
 
     CSS = """
     #panes { height: 1fr; padding: 0 3; }
-    VerticalScroll { height: 1fr; background: $background; }
+    OutputPane { height: 1fr; background: $background; }
     Static.ga-msg { margin-top: 1; width: 1fr; }
     Static.ga-turn { margin-top: 1; width: 1fr; }
     Static.ga-usage { width: 1fr; }
@@ -235,8 +237,8 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [
-        ("q", "quit", "Quit"),
-        ("f", "toggle_follow", "Follow latest"),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+        ("ctrl+l", "toggle_follow", "Follow latest"),
         ("escape", "interrupt", "Interrupt run"),
     ]
 
@@ -280,6 +282,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         # turn's events arrive through the background ``events`` stream. Queued
         # submissions are listed above the prompt until their user turn renders.
         self._ga_on_post = on_post
+        self._ga_has_prompt = on_submit is not None or on_post is not None
         # Rollback callback (interactive only): given the 0-based index of a prior
         # user message, the host rewinds the agent to that point (it owns the
         # step↔message mapping). Enables the /rollback command and ctrl+r.
@@ -310,7 +313,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         # name) can't wedge output between the header and the body it labels.
         self._ga_pending_turn: dict[str, int] = {}
         self._ga_last_kind: dict[str, str] = {}
-        self._ga_panes: dict[str, VerticalScroll] = {}
+        self._ga_panes: dict[str, OutputPane] = {}
         self._ga_tab_source: dict[str, str] = {}
         self._ga_status: dict[str, str] = {}
         self._ga_parent: dict[str, str] = {}
@@ -339,7 +342,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_total_cost = 0.0
         self._ga_gen_count = 0
         # live-streaming widgets per owner (LLM tokens / reasoning / tool output),
-        # finalised by the matching item event; empty when the agent isn't streaming
+        # finalized by the matching item event; empty when the agent isn't streaming
         self._ga_stream_msg: dict[str, SelectableStatic] = {}
         self._ga_stream_msg_text: dict[str, str] = {}
         self._ga_stream_think: dict[str, SelectableStatic] = {}
@@ -356,7 +359,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_stream_tool_text: dict[str, str] = {}
         # name of the tool currently owning each pane's live tool-output widget,
         # so a different tool's stream starts its own widget instead of writing
-        # into the previous one (which a backgrounded tool can leave un-finalised)
+        # into the previous one (which a backgrounded tool can leave un-finalized)
         self._ga_stream_tool_name: dict[str, str] = {}
         # tools whose work is currently running in the background (between their
         # launch and completion), mapped to their log basename (None if no log is
@@ -402,7 +405,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         yield ContentSwitcher(id="panes")
-        if self._ga_on_submit is not None or self._ga_on_post is not None:
+        if self._ga_has_prompt:
             if self._ga_palette is not None:
                 yield self._ga_palette
             yield Static("", id="context-meter")
@@ -441,8 +444,11 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             # Interactive only — bound here (not in class BINDINGS) so monitor
             # mode shows no dead rollback key in the footer.
             self.bind("ctrl+r", "rollback", description="Rollback")
-        if self._ga_on_submit is not None or self._ga_on_post is not None:
+        if self._ga_has_prompt:
             self.query_one("#prompt", PromptArea).focus()
+        else:
+            self.bind("q", "quit", show=False)
+            self.bind("f", "toggle_follow", show=False)
         if self._ga_approval_store is not None:
             self._consume_approvals()
 
@@ -452,7 +458,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
 
     def _apply_markup_theme(self) -> None:
         # keep code/markdown highlighting consistent with the active app theme:
-        # syntax colours follow the theme name, Markdown element styles its colours
+        # syntax colors follow the theme name, Markdown element styles its colors
         theme = self.get_theme(self.theme)
         if theme is None:
             return
@@ -517,7 +523,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     @on(PromptArea.Submitted)
     def _on_prompt_submit(self, event: PromptArea.Submitted) -> None:
         text = event.value.strip()
-        if not text or (self._ga_on_submit is None and self._ga_on_post is None):
+        if not text:
             return
         self._hide_palette()
         if text == _ROLLBACK_COMMAND:
@@ -692,7 +698,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         try:
             await self._ga_on_post(text)
         except Exception as exc:
-            # The message never reached the mailbox — unqueue it and say so.
+            # The message never reached the mailbox — take it off the queue and say so.
             self._ga_queued = [e for e in self._ga_queued if e[0] != entry_id]
             self._refresh_queue_strip()
             self.notify(f"Message not sent: {exc}", severity="error")
@@ -803,9 +809,6 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             self._refresh_queue_strip()
         owner = self._owner(event)
         pane = await self._ensure(owner)
-        # auto-scroll only when already at the bottom, so streaming content never
-        # yanks the user down while they read scrolled-up history
-        at_bottom = pane.scroll_offset.y >= pane.max_scroll_y - 1
 
         # Mount a deferred turn header right before this turn's first output —
         # content or an error (see _feed_item / _flush_turn) — so it isn't
@@ -822,12 +825,12 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
                 ProcStreamingErrorEvent,
             ),
         ):
-            await self._flush_turn(owner, pane, at_bottom)
+            await self._flush_turn(owner, pane)
 
         # live token / tool-output streaming when the agent streams; if it isn't
         # (or once an item completes) fall through to render the finished item
-        if not await self._feed_streaming(event, owner, pane, at_bottom):
-            await self._feed_item(event, owner, pane, at_bottom)
+        if not await self._feed_streaming(event, owner, pane):
+            await self._feed_item(event, owner, pane)
 
         self._update_status(event, owner)
         self._track_context(event, owner)
@@ -835,10 +838,10 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             self._activate(owner)
 
     async def _feed_streaming(
-        self, event: Event[Any], owner: str, pane: VerticalScroll, at_bottom: bool
+        self, event: Event[Any], owner: str, pane: OutputPane
     ) -> bool:
         """
-        Render live streaming deltas / finalise a streamed widget.
+        Render live streaming deltas / finalize a streamed widget.
 
         Returns ``True`` when the event was a stream delta or completed a widget
         that was being streamed — so the normal item render is skipped.
@@ -853,7 +856,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if isinstance(event, LLMStreamEvent):
             data = event.data
             if isinstance(data, OutputMessageTextPartTextDelta) and data.delta:
-                await self._stream_message(owner, pane, data.delta, at_bottom)
+                await self._stream_message(owner, pane, data.delta)
             elif (
                 isinstance(
                     data,
@@ -861,9 +864,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
                 )
                 and data.delta
             ):
-                await self._stream_thinking(
-                    owner, pane, data.delta, data.item_id, at_bottom
-                )
+                await self._stream_thinking(owner, pane, data.delta, data.item_id)
             elif isinstance(data, OutputItemDone) and isinstance(
                 data.item, WebSearchCallItem
             ):
@@ -871,7 +872,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
                 # interleave with the reasoning between them instead of batching
                 # at the end (the promoted event fires only once the stream is
                 # written).
-                await self._render_web_search_live(owner, pane, data.item, at_bottom)
+                await self._render_web_search_live(owner, pane, data.item)
             elif isinstance(data, (ResponseRetrying, ResponseFallback)):
                 # Failed attempt / model fallback — drop the partial widgets and
                 # surface a notice so the cleared text isn't silently lost; the
@@ -882,34 +883,30 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
                 await pane.mount(
                     SelectableStatic(render_retry_notice(data), classes="ga-notice")
                 )
-                if at_bottom:
-                    pane.scroll_end(animate=False)
             return True
         if isinstance(event, ToolStreamEvent):
             if owner in self._ga_task_keys:
                 # A backgrounded task's log pane: plain full-width append, not
                 # the inline right-aligned live box.
-                await self._stream_task_log(owner, pane, str(event.data), at_bottom)
+                await self._stream_task_log(owner, pane, str(event.data))
             else:
                 await self._stream_tool(
-                    owner, pane, event.source or "tool", str(event.data), at_bottom
+                    owner, pane, event.source or "tool", str(event.data)
                 )
             return True
         if isinstance(event, ReasoningItemEvent) and owner in self._ga_stream_think:
-            self._finalize_thinking(owner, event, pane, at_bottom)
+            self._finalize_thinking(owner, event)
             return True
         if isinstance(event, OutputMessageItemEvent) and owner in self._ga_stream_msg:
-            self._finalize_message(owner, event, pane, at_bottom)
+            self._finalize_message(owner, event)
             return True
         if isinstance(event, ToolOutputItemEvent) and owner in self._ga_stream_tool:
-            await self._finalize_tool(owner, event, pane, at_bottom)
+            await self._finalize_tool(owner, event, pane)
             return True
         return False
 
-    async def _stream_message(
-        self, owner: str, pane: VerticalScroll, delta: str, at_bottom: bool
-    ) -> None:
-        # accumulate plain text live (cheap); markdown is rendered once on finalise
+    async def _stream_message(self, owner: str, pane: OutputPane, delta: str) -> None:
+        # accumulate plain text live (cheap); markdown is rendered once on finalize
         text = self._ga_stream_msg_text.get(owner, "") + delta
         self._ga_stream_msg_text[owner] = text
         widget = self._ga_stream_msg.get(owner)
@@ -920,16 +917,13 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await pane.mount(widget)
         else:
             widget.update(Text(text))
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
     async def _stream_thinking(
         self,
         owner: str,
-        pane: VerticalScroll,
+        pane: OutputPane,
         delta: str,
         item_id: str,
-        at_bottom: bool,
     ) -> None:
         self._ga_stream_think_id[owner] = item_id
         text = self._ga_stream_think_text.get(owner, "") + delta
@@ -943,15 +937,12 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await pane.mount(widget)
         else:
             widget.update(rend)
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
     async def _render_web_search_live(
         self,
         owner: str,
-        pane: VerticalScroll,
+        pane: OutputPane,
         item: WebSearchCallItem,
-        at_bottom: bool,
     ) -> None:
         # Seal any open thinking widget so the search panel sits below it (and the
         # next reasoning starts a fresh widget), and suppress that reasoning's now-
@@ -968,8 +959,6 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         await pane.mount(
             SelectableStatic(render_web_search(item, owner), classes="ga-msg")
         )
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
     async def _discard_streamed_message(self, owner: str) -> None:
         """
@@ -987,11 +976,11 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await think.remove()
 
     async def _stream_tool(
-        self, owner: str, pane: VerticalScroll, tool: str, delta: str, at_bottom: bool
+        self, owner: str, pane: OutputPane, tool: str, delta: str
     ) -> None:
         # A stream from a different tool than the one currently held means the
         # previous tool's output is finished (e.g. a backgrounded tool whose
-        # drained output never got a finalising item event) — seal it so this
+        # drained output never got a finalizing item event) — seal it so this
         # tool's output starts in its own widget rather than overwriting the old
         # one in place, above the new tool's call.
         if (
@@ -1019,14 +1008,12 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await pane.mount(widget)
         else:
             widget.update(rend)
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
     def _seal_stream_tool(self, owner: str) -> None:
         """
         Stop tracking *owner*'s live tool-output widget, leaving it mounted as-is.
 
-        Called when a streaming episode ends without a finalising
+        Called when a streaming episode ends without a finalizing
         ``ToolOutputItemEvent`` — e.g. a backgrounded tool whose drained output
         terminates with a background-completion notice. The next tool's stream
         then gets a fresh widget in its correct position instead of overwriting
@@ -1082,23 +1069,18 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if key is None:
             return
         # ``_ga_task_keys`` keeps the key: the pane remains a task pane (tab
-        # tint) for its lifetime; routing stopped with the unmapping above.
+        # tint) for its lifetime; routing stopped when the task left the map above.
         self._ga_task_log_text.pop(key, None)
         self._ga_task_log_widget.pop(key, None)
         pane = self._ga_panes.get(key)
         if pane is not None:
-            at_bottom = pane.scroll_offset.y >= pane.max_scroll_y - 1
             style = PALETTE["error"] if failed else PALETTE["tool_result"]
             await pane.mount(
                 SelectableStatic(Text(note, style=style), classes="ga-msg")
             )
-            if at_bottom:
-                pane.scroll_end(animate=False)
         self._set_status(key, "error" if failed else "done")
 
-    async def _stream_task_log(
-        self, owner: str, pane: VerticalScroll, delta: str, at_bottom: bool
-    ) -> None:
+    async def _stream_task_log(self, owner: str, pane: OutputPane, delta: str) -> None:
         """Append a drained chunk to the task pane's accumulating log text."""
         text = self._ga_task_log_text.get(owner, "") + delta
         self._ga_task_log_text[owner] = text
@@ -1111,40 +1093,26 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await pane.mount(widget)
         else:
             widget.update(rend)
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
-    def _finalize_message(
-        self, owner: str, event: Event[Any], pane: VerticalScroll, at_bottom: bool
-    ) -> None:
+    def _finalize_message(self, owner: str, event: Event[Any]) -> None:
         widget = self._ga_stream_msg.pop(owner)
         self._ga_stream_msg_text.pop(owner, None)
         final = render_event(event, inline_images=False)
         if final is not None:  # swap streamed plain text for the rendered markdown
             widget.update(final)
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
-    def _finalize_thinking(
-        self,
-        owner: str,
-        event: ReasoningItemEvent,
-        pane: VerticalScroll,
-        at_bottom: bool,
-    ) -> None:
+    def _finalize_thinking(self, owner: str, event: ReasoningItemEvent) -> None:
         widget = self._ga_stream_think.pop(owner)
         self._ga_stream_think_text.pop(owner, None)
         final = render_event(event, inline_images=False)
-        # swap to the canonical panel unless the finalised item carries no summary
+        # swap to the canonical panel unless the finalized item carries no summary
         # text (the "thinking…" placeholder), which would clobber streamed tokens
         has_text = any(getattr(p, "text", "") for p in (event.data.summary or []))
         if final is not None and has_text:
             widget.update(final)
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
     async def _finalize_tool(
-        self, owner: str, event: Event[Any], pane: VerticalScroll, at_bottom: bool
+        self, owner: str, event: Event[Any], pane: OutputPane
     ) -> None:
         widget = self._ga_stream_tool.pop(owner)
         self._ga_stream_tool_text.pop(owner, None)
@@ -1154,8 +1122,6 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             widget.update(Align.right(final))
         for img in event_images(event):
             await pane.mount(self._image_widget(img))
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
     def _usage_text(self, event: GenerationEndEvent) -> RenderableType | None:
         """Per-request usage line + a running session Σ total, like the console."""
@@ -1244,9 +1210,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             body = f"context: {tokens:,}"
         return Text(body, style=color, justify="right")
 
-    async def _flush_turn(
-        self, owner: str, pane: VerticalScroll, at_bottom: bool
-    ) -> None:
+    async def _flush_turn(self, owner: str, pane: OutputPane) -> None:
         """Mount a deferred turn header, right before its agent's content."""
         turn = self._ga_pending_turn.pop(owner, None)
         if turn is None:
@@ -1255,15 +1219,11 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         await pane.mount(
             SelectableStatic(render_turn_rule(owner, turn), classes="ga-turn")
         )
-        if at_bottom:
-            pane.scroll_end(animate=False)
 
-    async def _feed_item(
-        self, event: Event[Any], owner: str, pane: VerticalScroll, at_bottom: bool
-    ) -> None:
+    async def _feed_item(self, event: Event[Any], owner: str, pane: OutputPane) -> None:
         if isinstance(event, ToolCallItemEvent):
             # A new tool call ends any prior live tool-output stream for this
-            # owner (a backgrounded tool's drained stream never gets a finalising
+            # owner (a backgrounded tool's drained stream never gets a finalizing
             # item event); seal it so this call and the next tool's output land
             # below it, not folded into the leaked widget above.
             self._seal_stream_tool(owner)
@@ -1334,8 +1294,6 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await pane.mount(widget)
         for img in images:
             await pane.mount(self._image_widget(img))
-        if (text is not None or images) and at_bottom:
-            pane.scroll_end(animate=False)
 
     def _image_widget(self, src: InputImage | str) -> Widget:
         # Inline symbol-art (sharp, scroll-safe); click it to open the full-res
@@ -1385,11 +1343,11 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if child and parent and child != parent:
             self._ga_parent.setdefault(child, parent)
 
-    async def _ensure(self, source: str, *, status: str = "working") -> VerticalScroll:
+    async def _ensure(self, source: str, *, status: str = "working") -> OutputPane:
         if source in self._ga_panes:
             return self._ga_panes[source]
 
-        pane = VerticalScroll(id=_pane_id(source))
+        pane = OutputPane(id=_pane_id(source))
         switcher = self.query_one("#panes", ContentSwitcher)
         # add_content mounts the pane hidden; only the first becomes current and
         # visible. (Plain mount() leaves new panes displayed, so every spawned
@@ -1461,6 +1419,24 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if source not in self._ga_panes:
             return
         self.query_one(f"#{_tab_id(source)}", Tab).label = self._tab_label(source)
+
+    # ── typing ──
+
+    def on_key(self, event: Key) -> None:
+        if event.character is not None and event.is_printable:
+            self._type_into_prompt(event.character)
+
+    def on_paste(self, event: Paste) -> None:
+        self._type_into_prompt(event.text)
+
+    def _type_into_prompt(self, text: str) -> None:
+        """Take typing to the prompt when a click has put the focus elsewhere."""
+        if not self._ga_has_prompt or self.screen.is_modal:
+            return
+        prompt = self.query_one("#prompt", PromptArea)
+        if not prompt.has_focus and not prompt.disabled:
+            prompt.focus()
+            prompt.replace(text, *prompt.selection, maintain_selection_offset=False)
 
     # ── actions ──
 
