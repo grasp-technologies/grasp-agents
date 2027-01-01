@@ -339,7 +339,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_total_cost = 0.0
         self._ga_gen_count = 0
         # live-streaming widgets per owner (LLM tokens / reasoning / tool output),
-        # finalised by the matching item event; empty when the agent isn't streaming
+        # finalized by the matching item event; empty when the agent isn't streaming
         self._ga_stream_msg: dict[str, SelectableStatic] = {}
         self._ga_stream_msg_text: dict[str, str] = {}
         self._ga_stream_think: dict[str, SelectableStatic] = {}
@@ -356,7 +356,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_stream_tool_text: dict[str, str] = {}
         # name of the tool currently owning each pane's live tool-output widget,
         # so a different tool's stream starts its own widget instead of writing
-        # into the previous one (which a backgrounded tool can leave un-finalised)
+        # into the previous one (which a backgrounded tool can leave un-finalized)
         self._ga_stream_tool_name: dict[str, str] = {}
         # tools whose work is currently running in the background (between their
         # launch and completion), mapped to their log basename (None if no log is
@@ -452,7 +452,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
 
     def _apply_markup_theme(self) -> None:
         # keep code/markdown highlighting consistent with the active app theme:
-        # syntax colours follow the theme name, Markdown element styles its colours
+        # syntax colors follow the theme name, Markdown element styles its colors
         theme = self.get_theme(self.theme)
         if theme is None:
             return
@@ -692,7 +692,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         try:
             await self._ga_on_post(text)
         except Exception as exc:
-            # The message never reached the mailbox — unqueue it and say so.
+            # The message never reached the mailbox — take it off the queue and say so.
             self._ga_queued = [e for e in self._ga_queued if e[0] != entry_id]
             self._refresh_queue_strip()
             self.notify(f"Message not sent: {exc}", severity="error")
@@ -838,7 +838,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self, event: Event[Any], owner: str, pane: VerticalScroll, at_bottom: bool
     ) -> bool:
         """
-        Render live streaming deltas / finalise a streamed widget.
+        Render live streaming deltas / finalize a streamed widget.
 
         Returns ``True`` when the event was a stream delta or completed a widget
         that was being streamed — so the normal item render is skipped.
@@ -909,7 +909,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     async def _stream_message(
         self, owner: str, pane: VerticalScroll, delta: str, at_bottom: bool
     ) -> None:
-        # accumulate plain text live (cheap); markdown is rendered once on finalise
+        # accumulate plain text live (cheap); markdown is rendered once on finalize
         text = self._ga_stream_msg_text.get(owner, "") + delta
         self._ga_stream_msg_text[owner] = text
         widget = self._ga_stream_msg.get(owner)
@@ -991,7 +991,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     ) -> None:
         # A stream from a different tool than the one currently held means the
         # previous tool's output is finished (e.g. a backgrounded tool whose
-        # drained output never got a finalising item event) — seal it so this
+        # drained output never got a finalizing item event) — seal it so this
         # tool's output starts in its own widget rather than overwriting the old
         # one in place, above the new tool's call.
         if (
@@ -1026,7 +1026,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         """
         Stop tracking *owner*'s live tool-output widget, leaving it mounted as-is.
 
-        Called when a streaming episode ends without a finalising
+        Called when a streaming episode ends without a finalizing
         ``ToolOutputItemEvent`` — e.g. a backgrounded tool whose drained output
         terminates with a background-completion notice. The next tool's stream
         then gets a fresh widget in its correct position instead of overwriting
@@ -1082,7 +1082,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if key is None:
             return
         # ``_ga_task_keys`` keeps the key: the pane remains a task pane (tab
-        # tint) for its lifetime; routing stopped with the unmapping above.
+        # tint) for its lifetime; routing stopped when the task left the map above.
         self._ga_task_log_text.pop(key, None)
         self._ga_task_log_widget.pop(key, None)
         pane = self._ga_panes.get(key)
@@ -1135,7 +1135,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         widget = self._ga_stream_think.pop(owner)
         self._ga_stream_think_text.pop(owner, None)
         final = render_event(event, inline_images=False)
-        # swap to the canonical panel unless the finalised item carries no summary
+        # swap to the canonical panel unless the finalized item carries no summary
         # text (the "thinking…" placeholder), which would clobber streamed tokens
         has_text = any(getattr(p, "text", "") for p in (event.data.summary or []))
         if final is not None and has_text:
@@ -1263,7 +1263,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     ) -> None:
         if isinstance(event, ToolCallItemEvent):
             # A new tool call ends any prior live tool-output stream for this
-            # owner (a backgrounded tool's drained stream never gets a finalising
+            # owner (a backgrounded tool's drained stream never gets a finalizing
             # item event); seal it so this call and the next tool's output land
             # below it, not folded into the leaked widget above.
             self._seal_stream_tool(owner)

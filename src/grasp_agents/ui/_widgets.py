@@ -206,7 +206,7 @@ class SelectableStatic(Static):
     paint a background-only highlight over the selected span — preserving each
     segment's own foreground so the text stays readable (the theme's
     ``screen--selection`` foreground is ``transparent``, which collapses to the
-    background if applied as text colour).
+    background if applied as text color).
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
