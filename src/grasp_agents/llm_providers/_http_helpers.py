@@ -14,6 +14,8 @@ import math
 import httpx
 import openai
 
+from grasp_agents.types.llm_errors import LlmApiConnectionError, LlmApiTimeoutError
+
 _QUOTA_CODES = frozenset({"insufficient_quota", "credit_balance_too_low"})
 _QUOTA_PHRASES = (
     "insufficient_quota",
@@ -66,6 +68,23 @@ _CONTEXT_WINDOW_PHRASES = (
     "your input exceeds the context window of this model",
     "maximum context length",
 )
+
+
+def map_transport_error(
+    err: httpx.TransportError,
+) -> LlmApiConnectionError | LlmApiTimeoutError:
+    """
+    Type an httpx failure that reaches us without an SDK's own exception.
+
+    The OpenAI and Anthropic SDKs wrap these while they send a request, but not
+    while they read a streamed reply. The Gemini SDK never wraps them.
+    """
+    if isinstance(err, httpx.TimeoutException):
+        return LlmApiTimeoutError(request=err.request)
+    # A connection reset carries no message of its own.
+    return LlmApiConnectionError(
+        message=str(err) or type(err).__name__, request=err.request
+    )
 
 
 def parse_retry_after(response: httpx.Response) -> float | None:

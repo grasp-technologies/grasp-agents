@@ -69,6 +69,14 @@ class TestOpenAICompletionsErrorMapping:
         err = openai.APIConnectionError(message="down", request=_REQUEST)
         assert isinstance(map_api_error(err), LlmApiConnectionError)
 
+    def test_bare_httpx_failures_map(self) -> None:
+        timeout = map_api_error(httpx.ReadTimeout("timed out", request=_REQUEST))
+        reset = map_api_error(httpx.ReadError("", request=_REQUEST))
+
+        assert isinstance(timeout, LlmApiTimeoutError)
+        assert isinstance(reset, LlmApiConnectionError)
+        assert str(reset) == "ReadError"
+
     def test_rate_limit_maps_and_parses_retry_after(self) -> None:
         mapped = map_api_error(_status_error(429, {"retry-after": "7"}))
         assert isinstance(mapped, LlmRateLimitError)

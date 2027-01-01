@@ -64,6 +64,12 @@ are optional extras in `pyproject.toml`.
   usage of superseded attempts is kept in `Response.superseded_usage`.
 - **A cut-off stream must not be reported as `completed`.** It raises the typed
   stream-end error.
+- **SDKs let HTTP client errors through while a reply streams.** A dropped
+  connection then arrives as a bare httpx error, or an aiohttp one from the
+  Gemini SDK. `_map_api_error` must type those too (`map_transport_error` in
+  `_http_helpers.py`), or the call fails without a retry.
+  `tests/llm/test_dropped_connection.py` drops a real connection on every
+  provider; add a new provider there.
 - **SDK parsing helpers raise outside the SDK's error types.** A helper that
   validates structured output or decodes a strict tool call's arguments raises
   a bare pydantic `ValidationError` or `json.JSONDecodeError`.
