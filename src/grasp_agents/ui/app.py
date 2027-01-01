@@ -93,6 +93,7 @@ from ._event_render import (
     render_turn_rule,
     render_web_search,
     set_markup_theme,
+    split_input_attachments,
     tool_output_overflows,
     usage_line,
 )
@@ -250,16 +251,22 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         *,
         on_submit: Callable[[str], AsyncIterator[Event[Any]]] | None = None,
         on_post: Callable[[str], Awaitable[None]] | None = None,
+        on_interrupt: Callable[[], Awaitable[bool]] | None = None,
         on_rollback: Callable[[int], Awaitable[None]] | None = None,
+        on_open_link: Callable[[str], Awaitable[None]] | None = None,
+        filter_event: Callable[[Event[Any]], Event[Any] | None] | None = None,
         main_agent: str | None = None,
         agents: Sequence[str | Processor[Any, Any, Any]] | None = None,
         ctx: SessionContext[Any] | None = None,
+        expand_skills: bool = True,
         restore_history: bool = True,
         background: AgentBackground | None = None,
     ) -> None:
         super().__init__()
         if on_submit is not None and on_post is not None:
             raise ValueError("Pass either on_submit or on_post, not both.")
+        if on_interrupt is not None and on_post is None:
+            raise ValueError("on_interrupt works with on_post only.")
         prime_image_protocol()
         # A bare iterator is consumed once; a zero-arg factory can also be
         # RESTARTED — Esc stops the stream (interrupting whatever it drives),
@@ -283,13 +290,21 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         # submissions are listed above the prompt until their user turn renders.
         self._ga_on_post = on_post
         self._ga_has_prompt = on_submit is not None or on_post is not None
+        # Stops the current turn on Esc in mailbox mode, for a host whose events
+        # stream outlives a turn; without it, Esc closes the stream.
+        self._ga_on_interrupt = on_interrupt
         # Rollback callback (interactive only): given the 0-based index of a prior
         # user message, the host rewinds the agent to that point (it owns the
         # step↔message mapping). Enables the /rollback command and ctrl+r.
         self._ga_on_rollback = on_rollback
+        # Opens a clicked link; without it, web links open in the browser.
+        self._ga_on_open_link = on_open_link
+        # What is shown of an event, live or restored; None leaves it out.
+        self._ga_filter_event = filter_event
         self._ga_main = main_agent
         # Skill palette (interactive mode only): typing "/" opens a filtered
-        # picker; selecting one unwraps the skill into a user-message turn. The
+        # picker; selecting one unwraps the skill into a user-message turn, or
+        # leaves the loading to the agent (``expand_skills=False``). The
         # skills come from the session ``ctx`` — the same registry the agent
         # uses — never a separate copy that could drift from it.
         self._ga_ctx = ctx
@@ -299,6 +314,7 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_restore = restore_history
         skills = ctx.skills if ctx is not None else None
         self._ga_skills = skills
+        self._ga_expand_skills = expand_skills
         self._ga_palette: SkillPalette | None = (
             SkillPalette(skills.all)
             if (on_submit is not None or on_post is not None) and skills is not None
@@ -599,7 +615,12 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         if self._ga_skills is None:
             return text
         parsed = parse_slash_command(text)
-        if parsed is None or self._ga_skills.get_optional(parsed.name) is None:
+        if parsed is None:
+            return text
+        skill = self._ga_skills.get_optional(parsed.name)
+        if skill is None:
+            return text
+        if not self._ga_expand_skills and not skill.disable_model_invocation:
             return text
         return self._ga_skills.render_invocation(
             parsed.name, args=parsed.args or None, wrap=True
@@ -703,6 +724,19 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             self._refresh_queue_strip()
             self.notify(f"Message not sent: {exc}", severity="error")
 
+    def _take_queued(self, event: UserMessageEvent, owner: str) -> None:
+        """
+        A drained human turn: the member picked up the oldest queued submission.
+        Human mail is control-priority and FIFO among itself, so pops track takes
+        in order. The turn can be rolled back from here on.
+        """
+        label, _ = split_input_attachments(event.data)
+        if self._ga_queued:
+            _, label = self._ga_queued.pop(0)
+            self._refresh_queue_strip()
+        if owner == self._ga_main:
+            self._record_turn(label)
+
     def _refresh_queue_strip(self) -> None:
         try:
             strip = self.query_one("#queued-strip", Static)
@@ -796,19 +830,20 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
             await store.resolve(pending.session_key, pending.call_id, decision)
 
     async def _feed(self, event: Event[Any]) -> None:
+        if self._ga_filter_event is not None:
+            shown = self._ga_filter_event(event)
+            if shown is None:
+                return
+            event = shown
         self._record_edge(event)
-        # A drained human turn (mailbox mode): the member picked up the oldest
-        # queued submission — human mail is control-priority, FIFO among itself,
-        # so pops track takes in order.
+        owner = self._owner(event)
+        pane = await self._ensure(owner)
         if (
-            self._ga_queued
+            self._ga_on_post is not None
             and isinstance(event, UserMessageEvent)
             and event.source == USER_SENDER
         ):
-            self._ga_queued.pop(0)
-            self._refresh_queue_strip()
-        owner = self._owner(event)
-        pane = await self._ensure(owner)
+            self._take_queued(event, owner)
 
         # Mount a deferred turn header right before this turn's first output —
         # content or an error (see _feed_item / _flush_turn) — so it isn't
@@ -1022,6 +1057,29 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         self._ga_stream_tool.pop(owner, None)
         self._ga_stream_tool_text.pop(owner, None)
         self._ga_stream_tool_name.pop(owner, None)
+
+    def _runs_in_background(self, owner: str) -> bool:
+        source: str | None = owner
+        while source is not None:
+            if source in self._ga_bg_tools or source in self._ga_task_keys:
+                return True
+            source = self._ga_parent.get(source)
+        return False
+
+    def _settle_interrupted(self) -> None:
+        """
+        Mark the interrupted agents idle, and leave their half-streamed output as
+        it is, so that what comes next starts in widgets of its own.
+        """
+        for owner in [o for o in self._ga_panes if not self._runs_in_background(o)]:
+            if self._ga_status.get(owner) == "working":
+                self._set_status(owner, "idle")
+            self._ga_stream_msg.pop(owner, None)
+            self._ga_stream_msg_text.pop(owner, None)
+            self._ga_stream_think.pop(owner, None)
+            self._ga_stream_think_text.pop(owner, None)
+            self._ga_stream_think_id.pop(owner, None)
+            self._seal_stream_tool(owner)
 
     # ── background-task log panes ──
 
@@ -1389,6 +1447,23 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
     def _on_image_zoom(self, event: ZoomableImage.Zoom) -> None:
         self.push_screen(ImageZoomScreen(event.src))
 
+    @on(SelectableStatic.LinkClicked)
+    def _on_link_clicked(self, event: SelectableStatic.LinkClicked) -> None:
+        if self._ga_on_open_link is not None:
+            self._open_link(event.url)
+        elif event.url.startswith(("http://", "https://")):
+            self.open_url(event.url)
+        else:
+            self.notify(f"Can't open {event.url}", severity="warning")
+
+    @work(exclusive=False)
+    async def _open_link(self, url: str) -> None:
+        assert self._ga_on_open_link is not None
+        try:
+            await self._ga_on_open_link(url)
+        except Exception as exc:
+            self.notify(f"Can't open {url}: {exc}", severity="error")
+
     # ── status ──
 
     def _tab_label(self, source: str) -> str:
@@ -1532,7 +1607,9 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
         A no-op when a modal (e.g. the approval dialog) is open — that screen
         handles ``esc`` itself. In ``on_submit`` mode this cancels the in-flight
         turn worker, raising ``CancelledError`` through the agent's stream,
-        which closes it (see :meth:`_run_turn`). In mailbox/monitor mode it
+        which closes it (see :meth:`_run_turn`). In mailbox mode with an
+        ``on_interrupt`` callback the host stops the turn, and the event stream
+        goes on. Otherwise, in mailbox/monitor mode it
         cancels the background event-stream worker instead — closing the stream
         (see :meth:`_consume`), which cancels the member turns it drives. When
         ``events`` was given as a restartable factory, the next submission
@@ -1548,6 +1625,9 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
                 self._watch_background(deliver=False)
             await self._mount_interrupt_note("⊘ interrupted")
             return
+        if self._ga_on_interrupt is not None:
+            self._interrupt_through_host()
+            return
         stream_worker = self._ga_worker
         if stream_worker is not None and stream_worker.state in {
             WorkerState.PENDING,
@@ -1560,7 +1640,21 @@ class GraspAgentsApp(SessionRestoreMixin, App[None]):
                 note += "; sending a message resumes it"
             await self._mount_interrupt_note(note)
 
+    @work(exclusive=False)
+    async def _interrupt_through_host(self) -> None:
+        # In a worker of its own: the host may wait for the events of the turn it
+        # stops to be shown, which needs the app to go on handling messages.
+        assert self._ga_on_interrupt is not None
+        try:
+            stopped = await self._ga_on_interrupt()
+        except Exception as exc:
+            self.notify(f"Could not interrupt: {exc}", severity="error")
+            return
+        if stopped:
+            await self._mount_interrupt_note("⊘ interrupted")
+
     async def _mount_interrupt_note(self, note: str) -> None:
+        self._settle_interrupted()
         owner = self._ga_last_agent or self._ga_main
         if owner and owner in self._ga_panes:
             pane = self._ga_panes[owner]
@@ -1640,13 +1734,17 @@ def run_tui_interactive(
     *,
     on_submit: Callable[[str], AsyncIterator[Event[Any]]] | None = None,
     on_post: Callable[[str], Awaitable[None]] | None = None,
+    on_interrupt: Callable[[], Awaitable[bool]] | None = None,
     on_rollback: Callable[[int], Awaitable[None]] | None = None,
+    on_open_link: Callable[[str], Awaitable[None]] | None = None,
+    filter_event: Callable[[Event[Any]], Event[Any] | None] | None = None,
     main_agent: str | None = None,
     agents: Sequence[str | Processor[Any, Any, Any]] | None = None,
     ctx: SessionContext[Any] | None = None,
     events: AsyncIterator[Event[Any]]
     | Callable[[], AsyncIterator[Event[Any]]]
     | None = None,
+    expand_skills: bool = True,
     restore_history: bool = True,
 ) -> None:
     """
@@ -1680,6 +1778,26 @@ def run_tui_interactive(
     ``esc`` then stops the stream (interrupting the member turns it drives) and
     the next submission starts a fresh one — undelivered mailbox messages are
     retaken (at-least-once), new human input first.
+
+    When the stream should outlive an interrupted turn, for example because
+    something other than this prompt also posts to the mailbox, pass
+    ``on_interrupt`` along with ``on_post``: ``esc`` then calls this coroutine,
+    which stops the current turn and returns whether there was one to stop. With
+    ``on_rollback``, messages can be rolled back in this mode too, once the member
+    has taken them.
+
+    A click on a link opens web links in the browser. Pass ``on_open_link``, a
+    coroutine ``(url) -> None``, to open links your own way instead, e.g. ones in
+    a scheme of your application (``[the note](notes:42)``). It gets every link.
+
+    ``filter_event`` decides what the user sees of each event, restored history
+    included. It returns the event to show, changed if need be, or ``None`` to
+    leave it out.
+
+    A message that starts with a skill's name (``/proofread This are fine``) is sent
+    as the skill's body. With ``expand_skills=False`` it is sent as typed, and the
+    agent loads the skill with ``load_skill``. A skill the agent cannot load itself
+    (``disable_model_invocation``) is sent as its body all the same.
 
     ``agents`` pre-creates a pane per listed member at launch (idle status), so
     a team resuming a persisted session shows its whole roster before anyone
@@ -1725,10 +1843,14 @@ def run_tui_interactive(
         events=events,
         on_submit=on_submit,
         on_post=on_post,
+        on_interrupt=on_interrupt,
         on_rollback=on_rollback,
+        on_open_link=on_open_link,
+        filter_event=filter_event,
         main_agent=main_agent,
         agents=agents,
         ctx=ctx,
+        expand_skills=expand_skills,
         restore_history=restore_history,
         background=background,
     )

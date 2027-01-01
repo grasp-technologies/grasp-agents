@@ -17,8 +17,9 @@ from grasp_agents.types.events import (
     TurnEndInfo,
     TurnInfo,
     TurnStartEvent,
+    UserMessageEvent,
 )
-from grasp_agents.types.items import OutputMessageItem
+from grasp_agents.types.items import InputMessageItem, OutputMessageItem
 from grasp_agents.ui._widgets import RollbackScreen
 from grasp_agents.ui.app import GraspAgentsApp, PromptArea
 
@@ -151,6 +152,43 @@ async def test_rollback_rewinds_the_turn_counter() -> None:
 
         await _submit(pilot, app, "m1-again")
         assert app._ga_turns["analyst"] == 2  # continues from 1, not from 3 → 4
+
+
+@pytest.mark.asyncio
+async def test_mailbox_messages_can_be_rolled_back_once_taken() -> None:
+    calls: list[int] = []
+
+    async def on_post(text: str) -> None:
+        pass
+
+    async def on_rollback(index: int) -> None:
+        calls.append(index)
+
+    def taken(text: str, *, source: str = "user") -> UserMessageEvent:
+        return UserMessageEvent(
+            data=InputMessageItem.from_text(text, role="user"),
+            source=source,
+            destination="lead",
+        )
+
+    app = GraspAgentsApp(on_post=on_post, on_rollback=on_rollback, main_agent="lead")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#prompt", PromptArea).text = "typed here"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._ga_user_turns == []  # still queued: nothing to rewind yet
+
+        await app._feed(taken("typed here"))
+        await app._feed(taken("a peer's note", source="writer"))
+        await app._feed(taken("sent from elsewhere"))
+        assert app._ga_user_turns == ["typed here", "sent from elsewhere"]
+
+        shown = len(app._ga_panes["lead"].children)
+        await app._do_rollback(1)
+        assert calls == [1]
+        assert len(app._ga_panes["lead"].children) == shown - 1
+        assert app.query_one("#prompt", PromptArea).text == "sent from elsewhere"
 
 
 @pytest.mark.asyncio

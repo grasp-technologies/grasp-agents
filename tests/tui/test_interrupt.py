@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -10,11 +11,14 @@ pytest.importorskip("textual")
 
 from grasp_agents.types.content import OutputMessageText
 from grasp_agents.types.events import (
+    Event,
+    LLMStreamEvent,
     OutputMessageItemEvent,
     TurnInfo,
     TurnStartEvent,
 )
 from grasp_agents.types.items import OutputMessageItem
+from grasp_agents.types.llm_events import OutputMessageTextPartTextDelta
 from grasp_agents.ui.app import GraspAgentsApp, PromptArea, SelectableStatic
 
 
@@ -116,3 +120,71 @@ async def test_escape_stops_background_stream_and_message_resumes_it() -> None:
         await pilot.press("enter")
         await _wait(pilot, lambda: len(starts) == 2)
         assert len(starts) == 2  # a fresh stream serves the new message
+
+
+@pytest.mark.asyncio
+async def test_on_interrupt_stops_the_turn_and_keeps_the_stream() -> None:
+    """
+    Esc asks the host to stop the turn: the events stream goes on, and the text
+    streamed before the stop is not continued by the next answer.
+    """
+    events: asyncio.Queue[Event[Any]] = asyncio.Queue()
+    closed: list[int] = []
+    stops: list[bool] = []
+
+    async def stream():
+        try:
+            while True:
+                yield await events.get()
+        finally:
+            closed.append(1)
+
+    async def on_post(text: str) -> None:
+        pass
+
+    async def on_interrupt() -> bool:
+        stops.append(not stops)
+        return stops[-1]
+
+    def delta(text: str) -> LLMStreamEvent:
+        return LLMStreamEvent(
+            data=OutputMessageTextPartTextDelta(
+                content_index=0,
+                delta=text,
+                item_id="msg",
+                logprobs=[],
+                output_index=0,
+                sequence_number=0,
+            ),
+            source="lead",
+        )
+
+    app = GraspAgentsApp(
+        events=stream, on_post=on_post, on_interrupt=on_interrupt, main_agent="lead"
+    )
+
+    def shown() -> list[str]:
+        return [
+            str(getattr(w, "_Static__content", ""))
+            for w in app._ga_panes["lead"].query(SelectableStatic)
+        ]
+
+    async with app.run_test() as pilot:
+        events.put_nowait(TurnStartEvent(data=TurnInfo(turn=0), source="lead"))
+        events.put_nowait(delta("half an ans"))
+        await _wait(pilot, lambda: "lead" in app._ga_panes and "half an ans" in shown())
+
+        await pilot.press("escape")
+        await _wait(pilot, lambda: any("interrupted" in text for text in shown()))
+        assert app._ga_status["lead"] == "idle"
+
+        events.put_nowait(delta("a new answer"))
+        await _wait(pilot, lambda: "a new answer" in shown())
+        assert "half an ans" in shown()
+
+        # Nothing is running: the host says so, and no note appears.
+        await pilot.press("escape")
+        await _wait(pilot, lambda: len(stops) == 2)
+        await pilot.pause()
+        assert sum("interrupted" in text for text in shown()) == 1
+        assert closed == []

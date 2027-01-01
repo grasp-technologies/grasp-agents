@@ -170,10 +170,17 @@ class TeamMessage(BaseModel):
 
     def to_chat_inputs(self) -> list[str | InputImage | InputFile]:
         """
-        Render as a recipient's ``chat_inputs``: the rendered text header/body first,
-        then any image / file payloads carried through as content — so multimodal
-        input is delivered to the model, not flattened to text.
+        Render as a recipient's ``chat_inputs``. Images and files are carried
+        through as content, so multimodal input is delivered to the model, not
+        flattened to text. Human input keeps its parts, in their order; peer mail
+        starts with its text, fenced (see :func:`_format_inbound`).
         """
+        if self.sender == USER_SENDER:
+            parts = [
+                p if isinstance(p, (InputImage, InputFile)) else _render_payload(p)
+                for p in self.payloads
+            ]
+            return [p for p in parts if p]
         media = [p for p in self.payloads if isinstance(p, (InputImage, InputFile))]
         return [_format_inbound(self), *media]
 
@@ -236,7 +243,8 @@ class TeamMessage(BaseModel):
             payloads = [
                 InputText(text=p) if isinstance(p, str) else p for p in chat_inputs
             ]
-        return cls(sender=sender, routing=[recipients], payloads=payloads, **kwargs)
+        routing = [recipients for _ in payloads]
+        return cls(sender=sender, routing=routing, payloads=payloads, **kwargs)
 
 
 def _render_payload(payload: Any) -> str:
@@ -251,21 +259,16 @@ def _render_payload(payload: Any) -> str:
 
 def _format_inbound(message: TeamMessage) -> str:
     """
-    Render one inbound message's text as a user-turn header/body for the recipient.
-    Image / file payloads are excluded here and carried separately as content parts
-    (see :meth:`TeamMessage.to_chat_inputs`), so they reach a multimodal model intact.
-
-    The ``<team_member_message>`` fence exists to attribute *peer* mail; human
-    input renders bare, exactly like a plain user turn outside a team.
+    Render one peer message's text, fenced so that the recipient knows who it is
+    from. Image / file payloads are excluded here and carried separately as content
+    parts (see :meth:`TeamMessage.to_chat_inputs`), so they reach a multimodal model
+    intact.
     """
     body_parts = [
         _render_payload(p)
         for p in message.payloads
         if not isinstance(p, (InputImage, InputFile))
     ]
-    if message.sender == USER_SENDER:
-        return "\n\n".join(p for p in body_parts if p)
-
     header = f"<team_member_message from={message.sender}"
     if message.reply_to:
         header += f" reply_to={message.reply_to}"
