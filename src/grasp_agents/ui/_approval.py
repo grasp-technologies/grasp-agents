@@ -84,8 +84,8 @@ class ApprovalScreen(ModalScreen[ApprovalDecision]):
     :class:`~grasp_agents.agent.approval_store.ApprovalDecision`:
 
     * **once** — allow just this call;
-    * **session** — allow this tool for the rest of the session (skips
-      re-prompting);
+    * **session** — allow this tool, or whatever else the ``approval_key``
+      covers, for the rest of the session (skips re-prompting);
     * **always** — allow permanently; persisted to disk when the store has a
       ``persist_path``, so it survives restarts;
     * **deny** — block the call (``esc`` also denies).
@@ -133,15 +133,17 @@ class ApprovalScreen(ModalScreen[ApprovalDecision]):
             )
             with VerticalScroll(id="approval-args"):
                 yield Static(Text(_format_args(self._pending.arguments)))
-            yield Static(
-                "session = skip for this tool · always = persist across restarts",
-                id="approval-hint",
-            )
+            yield Static(Text(self._describe_scopes()), id="approval-hint")
             with Horizontal(id="approval-buttons"):
                 yield Button("Once (o)", id="once", variant="success")
                 yield Button("Session (s)", id="session", variant="primary")
                 yield Button("Always (a)", id="always", variant="primary")
                 yield Button("Deny (d)", id="deny", variant="error")
+
+    def _describe_scopes(self) -> str:
+        key = self._pending.approval_key
+        covered = " this tool" if key == self._pending.tool_name else f": {key}"
+        return f"session = skip for{covered} · always = persist across restarts"
 
     @on(Button.Pressed)
     def _on_button(self, event: Button.Pressed) -> None:
