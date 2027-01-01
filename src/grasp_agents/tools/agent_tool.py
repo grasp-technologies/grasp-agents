@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from grasp_agents.agent.llm_agent_transcript import LLMAgentTranscript
 from grasp_agents.durability.checkpoints import CheckpointKind
 from grasp_agents.tools.base import BaseTool, ToolProgressCallback
+from grasp_agents.tools.deferred import DeferredTool, DeferredToolCatalog
 from grasp_agents.types.events import Event, ProcPacketOutEvent, ToolOutputEvent
 from grasp_agents.utils.io import get_prompt
 
@@ -81,6 +82,7 @@ class AgentTool[CtxT](BaseTool[AgentToolInput, str, CtxT]):
         description: str,
         llm: LLM,
         tools: list[BaseTool[Any, Any, CtxT]] | None = None,
+        deferred_tools: Sequence[DeferredTool] | None = None,
         sys_prompt: str | None = None,
         sys_prompt_builder: AgentToolPromptBuilder | None = None,
         in_prompt_builder: AgentToolPromptBuilder | None = None,
@@ -117,6 +119,7 @@ class AgentTool[CtxT](BaseTool[AgentToolInput, str, CtxT]):
         self._in_prompt_builder = in_prompt_builder
         self.inherit_tools = inherit_tools
         self._own_tools = tools or []
+        self._own_deferred_tools = DeferredToolCatalog(deferred_tools or ())
 
         self._force_react_mode = force_react_mode
         self._max_turns = max_turns
@@ -141,37 +144,40 @@ class AgentTool[CtxT](BaseTool[AgentToolInput, str, CtxT]):
         return CheckpointKind.AGENT
 
     def _resolve_tools(
-        self,
-        parent_tools: list[BaseTool[Any, Any, CtxT]],
-        parent_explicit_names: frozenset[str],
-    ) -> list[BaseTool[Any, Any, CtxT]] | None:
+        self, parent: AgentContext | None
+    ) -> tuple[list[BaseTool[Any, Any, CtxT]], list[DeferredTool]]:
         """
-        Build the child's tool list.
+        The child's tools and deferred tools.
 
         Inherits only the parent's *explicitly-passed* tools, never its
         framework-auto-attached capability tools (skills / memory / MCP /
         final-answer): the child sources those from its own feature flags, so
         inheriting them would duplicate-add them and omit their prompt section.
-        ``AgentTool``s are excluded too (they would recurse).
+        ``AgentTool``s are excluded too (they would recurse). The parent's
+        deferred tools stay deferred, loaded or not.
         """
-        seen: set[str] = set()
-        result: list[BaseTool[Any, Any, CtxT]] = []
-
         # Explicit tools first (higher priority)
-        for t in self._own_tools:
-            result.append(t)
-            seen.add(t.name)
+        tools = list(self._own_tools)
+        deferred_tools = list(self._own_deferred_tools.entries)
+        if not self.inherit_tools or parent is None:
+            return tools, deferred_tools
 
-        if self.inherit_tools:
-            for t in parent_tools:
-                if (
-                    t.name in parent_explicit_names
-                    and not isinstance(t, AgentTool)
-                    and t.name not in seen
-                ):
-                    result.append(t)
+        own_names = {t.name for t in (*tools, *self._own_deferred_tools.tools)}
 
-        return result or None
+        def is_inherited(tool: BaseTool[Any, Any, Any]) -> bool:
+            return (
+                tool.name in parent.explicit_tool_names
+                and not isinstance(tool, AgentTool)
+                and tool.name not in own_names
+            )
+
+        tools += [
+            t
+            for t in parent.tools.values()
+            if t.name not in parent.deferred_tools.tool_names and is_inherited(t)
+        ]
+        deferred_tools += parent.deferred_tools.filter_entries(is_inherited)
+        return tools, deferred_tools
 
     async def _build_prompts(
         self,
@@ -222,10 +228,7 @@ class AgentTool[CtxT](BaseTool[AgentToolInput, str, CtxT]):
         )
 
         parent_transcript = agent_ctx.cw.transcript if agent_ctx is not None else None
-        parent_tools = list(agent_ctx.tools.values()) if agent_ctx is not None else []
-        parent_explicit_names: frozenset[str] = (
-            agent_ctx.explicit_tool_names if agent_ctx is not None else frozenset()
-        )
+        tools, deferred_tools = self._resolve_tools(agent_ctx)
 
         if inp is not None:
             sys_prompt, in_prompt = await self._build_prompts(
@@ -238,7 +241,8 @@ class AgentTool[CtxT](BaseTool[AgentToolInput, str, CtxT]):
             name=self.name,
             ctx=ctx,
             llm=self._llm,
-            tools=self._resolve_tools(parent_tools, parent_explicit_names),
+            tools=tools or None,
+            deferred_tools=deferred_tools or None,
             sys_prompt=sys_prompt,
             max_turns=self._max_turns,
             max_retries=self._max_retries,

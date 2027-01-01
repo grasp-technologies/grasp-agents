@@ -357,6 +357,34 @@ class TestMixedDecisions:
         assert "shout disabled" in by_call["tc2"]
 
 
+class TestInvalidArguments:
+    """A call that failed validation has its result, so there is nothing to decide."""
+
+    @pytest.mark.asyncio
+    async def test_hook_is_not_asked(self):
+        _invocations.clear()
+        responses = [
+            _tool_call_response(
+                [("echo", '{"text":"hi"}', "tc1"), ("echo", '{"words":1}', "tc2")]
+            ),
+            _text_response("done"),
+        ]
+        executor, memory, _ = _make_executor(responses, tools=[EchoTool()])
+        asked: list[str] = []
+
+        async def hook(
+            *, tool_calls: Sequence[FunctionToolCallItem], ctx: Any, exec_id: str
+        ) -> None:
+            asked.extend(call.call_id for call in tool_calls)
+
+        executor.before_tool_hooks = [hook]  # type: ignore[assignment]
+        await _drain(executor, SessionContext[None](state=None))
+
+        assert asked == []
+        assert _invocations["echo"] == []
+        memory.validate_tool_call_pairing()
+
+
 class TestLegacyReturnShape:
     """Side-effect-only hooks (implicit ``None`` return) still work."""
 

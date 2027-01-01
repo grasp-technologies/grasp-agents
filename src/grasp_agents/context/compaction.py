@@ -740,11 +740,17 @@ class Compactor(Budgeted):
             if summarizer is not None:
                 summary = await summarizer(agent_ctx=agent_ctx, ctx=ctx)
             else:
+                # The split of the whole view, not of the part to fold, is the one
+                # the agent's own requests carry.
+                tools, deferred_tools = agent_ctx.split_tools(
+                    await cw.build_view_body(exec_id=exec_id)
+                )
                 summary = await self.summarize(
                     llm,
                     initial_context=cw.initial_context,
                     body=await cw.build_view_body(exec_id=exec_id, end=plan.end),
-                    tools=agent_ctx.tools or None,
+                    tools=tools or None,
+                    deferred_tools=deferred_tools or None,
                     tool_choice=tool_choice,
                     output_schema=output_schema,
                     stream=stream,
@@ -799,6 +805,7 @@ class Compactor(Budgeted):
         initial_context: Sequence[InputItem],
         body: Sequence[InputItem],
         tools: "Mapping[str, BaseTool[BaseModel, Any, Any]] | None",
+        deferred_tools: "Mapping[str, BaseTool[BaseModel, Any, Any]] | None" = None,
         tool_choice: "ToolChoice | None",
         output_schema: Any | None,
         stream: bool,
@@ -807,9 +814,10 @@ class Compactor(Budgeted):
         """
         The summary of the view ``body`` (the part of the conversation to fold),
         written by ``llm`` on the agent's own request: ``initial_context`` and
-        ``body``, with the agent's ``tools``, ``tool_choice`` and
-        ``output_schema``, and the compaction request (:attr:`instructions`)
-        appended. The provider's prompt cache serves the prefix it holds.
+        ``body``, with the agent's ``tools``, ``deferred_tools``,
+        ``tool_choice`` and ``output_schema``, and the compaction request
+        (:attr:`instructions`) appended. The provider's prompt cache serves the
+        prefix it holds.
 
         A reply that calls a tool or holds no text is retried, up to
         :data:`MAX_SUMMARY_ATTEMPTS` requests in all; its calls are never
@@ -820,6 +828,7 @@ class Compactor(Budgeted):
         """
         params = {
             "tools": tools,
+            "deferred_tools": deferred_tools,
             "tool_choice": tool_choice,
             "output_schema": output_schema,
         }

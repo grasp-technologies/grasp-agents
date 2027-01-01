@@ -108,6 +108,8 @@ class CloudLLM(LLM):
     # endpoint — cloud platform or API-compatible provider alike; anything
     # unlisted prices under its own name.
     _litellm_provider_aliases: ClassVar[Mapping[str, str]] = {}
+    # Names of the providers whose API loads deferred tools during a conversation.
+    _deferred_tools_providers: ClassVar[frozenset[str]] = frozenset()
 
     llm_settings: CloudLLMSettings | None = None
 
@@ -127,6 +129,11 @@ class CloudLLM(LLM):
     apply_output_schema_via_provider: bool = False
     apply_tool_call_schema_via_provider: bool = False
 
+    # Whether deferred tools are loaded the provider's own way, which keeps its
+    # prompt cache valid. ``None`` (default): wherever the endpoint is known to
+    # support it. Otherwise loaded tools are added to ``tools``.
+    load_deferred_tools_via_provider: bool | None = None
+
     def __post_init__(self) -> None:
         self._validate_platform()
 
@@ -141,6 +148,13 @@ class CloudLLM(LLM):
 
         if self.apply_output_schema_via_provider:
             object.__setattr__(self, "apply_tool_call_schema_via_provider", True)
+
+        if self.load_deferred_tools_via_provider and not self._deferred_tools_providers:
+            raise ValueError(
+                f"{type(self).__name__} has no provider that loads deferred tools: "
+                "leave load_deferred_tools_via_provider unset to add loaded tools "
+                "to the request's tools."
+            )
 
     # --- Endpoint resolution ---
 
@@ -195,6 +209,12 @@ class CloudLLM(LLM):
         if self.api_provider is not None and self.api_provider.get("base_url"):
             return self.api_provider.get("name") or self._native_provider_name
         return self._native_provider_name
+
+    @property
+    def loads_deferred_tools(self) -> bool:
+        if self.load_deferred_tools_via_provider is not None:
+            return self.load_deferred_tools_via_provider
+        return self._resolve_provider_name() in self._deferred_tools_providers
 
     def _resolve_litellm_provider(self) -> str | None:
         """

@@ -137,11 +137,17 @@ class FallbackLLM(LLM):
             max_output_tokens=min(output_windows) if output_windows else None,
         )
 
+    @property
+    def loads_deferred_tools(self) -> bool:
+        """True: each member gets them, and loads them in its own way."""
+        return True
+
     def _validate_response(
         self,
         response: Response,
         *,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
         output_schema: Any | None = None,
     ) -> None:
         """
@@ -154,6 +160,7 @@ class FallbackLLM(LLM):
         self,
         response: Response,
         tools: Mapping[str, BaseTool[BaseModel, Any, Any]],
+        deferred_tools: Mapping[str, BaseTool[BaseModel, Any, Any]] | None = None,
     ) -> None:
         """No-op: tool calls are validated by the serving member."""
 

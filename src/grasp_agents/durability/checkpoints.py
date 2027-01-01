@@ -11,7 +11,7 @@ from grasp_agents.types.items import InputItem
 from grasp_agents.types.packet import Packet
 from grasp_agents.types.response import ResponseUsage
 
-CURRENT_SCHEMA_VERSION: int = 18
+CURRENT_SCHEMA_VERSION: int = 19
 """
 Version of the persisted checkpoint / task-record schema.
 
@@ -183,6 +183,11 @@ SCHEMA_VERSION_SUMMARIES: dict[int, str] = {
         "``native_provider_name``. Reasoning is replayed only to the same vendor "
         "on the same platform. v13-v17 records load fine: their items read as "
         "served by the vendor's own API."
+    ),
+    19: (
+        "Tool results gained ``loaded_tools``, the deferred tools a call loaded: "
+        "they stay callable for as long as the result is in the message log. "
+        "v13-v18 records load fine: their results loaded nothing."
     ),
 }
 """
