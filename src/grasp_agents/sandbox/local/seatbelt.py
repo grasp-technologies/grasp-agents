@@ -149,7 +149,7 @@ def build_seatbelt_profile(policy: SandboxPolicy) -> tuple[str, dict[str, str]]:
         name = f"AR_{i}"
         defines[name] = str(Path(path).expanduser().resolve())
         lines.append(f'(allow file-read* (subpath (param "{name}")))')
-    for i, path in enumerate(policy.deny_write):
+    for i, path in enumerate(policy.write_denies):
         name = f"DW_{i}"
         defines[name] = str(Path(path).expanduser().resolve())
         lines.append(f'(deny file-write* (subpath (param "{name}")))')

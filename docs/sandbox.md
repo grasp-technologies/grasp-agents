@@ -72,7 +72,7 @@ async with env:
 | Field | Meaning |
 |---|---|
 | `allowed_roots` | The read+write workspace; also the write allowlist. The first root is the default working directory. |
-| `readonly_roots` | Readable, not writable. |
+| `readonly_roots` | Readable, not writable. Where a read-only root and an allowed one lie inside each other, the inner one decides. |
 | `deny_read` / `allow_read` | Carve unreadable regions; `allow_read` re-allows within them (**allow wins**). |
 | `deny_write` | Carve write-protected regions out of `allowed_roots` (**deny wins**; no carve-back). |
 | `include_dotfile_denylist`, `dotfile_overrides` | Credential deny set (`.ssh`, `.aws`, `.env`, …) and explicit opt-ins. |
@@ -83,7 +83,7 @@ async with env:
 ### Two planes
 
 - **Tool plane.** File tools call `FileBackend.validate_path(path, access="read" | "write")`: containment in the roots, sensitive paths, carve-outs. File tools are confined to `allowed_roots` + `readonly_roots` for reads too.
-- **OS plane.** Local confinements generate an OS profile from the same fields: a Seatbelt profile or `srt` settings. Subprocesses get broad reads minus `deny_read` (OS-level read allowlisting would break ordinary tooling), and writes only to `allowed_roots` and scratch temp. Credential and system denies are emitted after every allow, so they always win.
+- **OS plane.** Local confinements generate an OS profile from the same fields: a Seatbelt profile or `srt` settings. Subprocesses get broad reads minus `deny_read` (OS-level read allowlisting would break ordinary tooling), and writes only to `allowed_roots`, minus `deny_write` and the read-only roots inside them, and to scratch temp. Credential and system denies are emitted after every allow, so they always win.
 
 A path is confined on a surface only if that surface's plane enforces it. Under `none` only the tool plane exists.
 
@@ -93,7 +93,7 @@ A path is confined on a surface only if that surface's plane enforces it. Under 
 |---|---|
 | `"none"` (default) | Plain subprocess. No OS isolation; `readonly_roots` and carve-outs are not enforced for commands; `network` is recorded, not enforced. `env_scrub` still applies. |
 | `"seatbelt"` | macOS `sandbox-exec` with a generated profile. Writes confined; reads broad minus denies; network all-or-nothing. Raises `RuntimeError` off macOS or without `sandbox-exec`. |
-| `"srt"` | Delegates to the `srt` sandbox runtime CLI (must be on `PATH`). Adds domain-allowlisted egress through its proxy. |
+| `"srt"` | Delegates to the `srt` sandbox runtime CLI (must be on `PATH`). Adds domain-allowlisted egress through its proxy. On Linux, a command whose sandbox could not be set up because another one in the same root was just ending is started again (`SrtExecBackend`). |
 | `"auto"` | macOS → `seatbelt`. Linux with `bwrap` on `PATH` → `bwrap`, which raises `NotImplementedError`. Anything else → `RuntimeWarning` and fallback to `none`. |
 | `"bwrap"` | Accepted by the type; raises `NotImplementedError` at construction. |
 
@@ -208,6 +208,8 @@ async with env:                       # creates the sandbox; kills it on exit
 - `bwrap` (Linux) is not implemented, and `auto` on Linux raises when `bwrap` is installed. Use `srt` or `none` there.
 - `NetworkPolicy.LOOPBACK` is accepted only by `none`, which does not enforce it.
 - Seatbelt cannot express per-domain egress; use `srt`.
+- On Linux, `srt` hosts no kernels (see [Notebooks](notebooks.md#setup)); run Python scripts through the shell.
+- On Linux, `srt` keeps a single file in `allowed_roots` read-only for commands when the file lies inside an `allow_read` folder; the file tools can still write it. A folder there is writable for both.
 - Only E2B offers filesystem snapshots; there is no local snapshot backend.
 - An E2B `restore()` loses persistent shell state; kernel state survives only when a rollback re-attaches the context its snapshot kept.
 - On E2B, a command timeout or a `KillTask` kills the shell running the command, and processes it started may keep running in the sandbox. The local backend kills the command's whole process group.
