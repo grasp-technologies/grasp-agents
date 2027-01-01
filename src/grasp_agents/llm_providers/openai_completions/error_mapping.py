@@ -10,6 +10,7 @@ from grasp_agents.llm_providers._http_helpers import (
     is_content_filter_message,
     is_context_window_error,
     is_quota_error,
+    map_transport_error,
     parse_retry_after,
 )
 from grasp_agents.types.errors import CompletionError
@@ -64,6 +65,9 @@ def map_api_error(err: Exception) -> LlmError | None:
 
     if isinstance(err, openai.APIConnectionError):
         return LlmApiConnectionError(message=str(err), request=err.request)
+
+    if isinstance(err, httpx.TransportError):
+        return map_transport_error(err)
 
     if isinstance(err, openai.APIStatusError):
         msg = str(err)

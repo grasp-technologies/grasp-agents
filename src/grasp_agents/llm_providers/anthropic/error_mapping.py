@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import anthropic
+import httpx
 
 from grasp_agents.llm_providers._http_helpers import (
     is_content_filter_message,
     is_context_window_message,
     is_quota_message,
+    map_transport_error,
     parse_retry_after,
 )
 from grasp_agents.types.llm_errors import (
@@ -32,6 +34,8 @@ def map_api_error(err: Exception) -> LlmError | None:
         return LlmApiTimeoutError(request=err.request)
     if isinstance(err, anthropic.APIConnectionError):
         return LlmApiConnectionError(message=str(err), request=err.request)
+    if isinstance(err, httpx.TransportError):
+        return map_transport_error(err)
 
     if isinstance(err, anthropic.APIStatusError):
         msg = str(err)

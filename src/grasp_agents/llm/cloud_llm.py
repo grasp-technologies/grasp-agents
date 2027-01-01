@@ -265,11 +265,12 @@ class CloudLLM(LLM):
         Map a provider SDK exception to an LlmError subclass.
 
         Override in provider subclasses. An override must return a typed
-        error for *every* exception its SDK can raise — the retry and
-        fallback layers act only on ``LlmErrorTuple``, so anything left
-        unmapped is fatal and skips both. Return None only for exceptions
-        that did not come from the SDK (a bug in our own code), which
-        should propagate untouched rather than be retried.
+        error for *every* exception its SDK can raise, including those of the
+        HTTP client underneath, which SDKs let through while a reply streams.
+        The retry and fallback layers act only on ``LlmErrorTuple``, so
+        anything left unmapped is fatal and skips both. Return None only for
+        exceptions that did not come from the SDK (a bug in our own code),
+        which should propagate untouched rather than be retried.
         """
         del err
         return None

@@ -1300,6 +1300,11 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/2d/b6/552d40e96da22921eb1fead7c14b00b5b5473a20e45959488660fab35ee2/google_genai-1.75.0-py3-none-any.whl", hash = "sha256:8dc4c096e7d6288c3087f6893f582fe52468932464781edb8193bd92b9fefb2c", size = 793726, upload-time = "2026-05-04T22:48:53.033Z" },
 ]
 
+[package.optional-dependencies]
+aiohttp = [
+    { name = "aiohttp" },
+]
+
 [[package]]
 name = "googleapis-common-protos"
 version = "1.75.2"
@@ -1340,7 +1345,7 @@ all = [
     { name = "chafa-py" },
     { name = "e2b" },
     { name = "e2b-code-interpreter" },
-    { name = "google-genai" },
+    { name = "google-genai", extra = ["aiohttp"] },
     { name = "ipykernel" },
     { name = "ipython" },
     { name = "jupyter-client" },
@@ -1352,7 +1357,7 @@ all = [
 ]
 all-llm-providers = [
     { name = "anthropic", extra = ["bedrock", "vertex"] },
-    { name = "google-genai" },
+    { name = "google-genai", extra = ["aiohttp"] },
 ]
 anthropic = [
     { name = "anthropic" },
@@ -1370,7 +1375,7 @@ e2b = [
     { name = "e2b-code-interpreter" },
 ]
 gemini = [
-    { name = "google-genai" },
+    { name = "google-genai", extra = ["aiohttp"] },
 ]
 mcp = [
     { name = "mcp" },
@@ -1397,7 +1402,7 @@ tui = [
 ]
 vertex = [
     { name = "anthropic", extra = ["vertex"] },
-    { name = "google-genai" },
+    { name = "google-genai", extra = ["aiohttp"] },
 ]
 
 [package.dev-dependencies]
@@ -1432,9 +1437,9 @@ requires-dist = [
     { name = "chafa-py", marker = "extra == 'tui'", specifier = ">=1.2,<2" },
     { name = "e2b", marker = "extra == 'e2b'", specifier = ">=2.41,<3" },
     { name = "e2b-code-interpreter", marker = "extra == 'e2b'", specifier = ">=2.7.0,<3" },
-    { name = "google-genai", marker = "extra == 'all-llm-providers'", specifier = ">=1.65,<2" },
-    { name = "google-genai", marker = "extra == 'gemini'", specifier = ">=1.65,<2" },
-    { name = "google-genai", marker = "extra == 'vertex'", specifier = ">=1.65,<2" },
+    { name = "google-genai", extras = ["aiohttp"], marker = "extra == 'all-llm-providers'", specifier = ">=1.65,<2" },
+    { name = "google-genai", extras = ["aiohttp"], marker = "extra == 'gemini'", specifier = ">=1.65,<2" },
+    { name = "google-genai", extras = ["aiohttp"], marker = "extra == 'vertex'", specifier = ">=1.65,<2" },
     { name = "grasp-agents", extras = ["all-llm-providers", "e2b", "mcp", "notebook", "phoenix", "tui"], marker = "extra == 'all'" },
     { name = "grasp-agents", extras = ["code-exec", "notebook-edit"], marker = "extra == 'notebook'" },
     { name = "httpx", specifier = ">=0.27.0,<1" },
@@ -3080,7 +3085,7 @@ name = "pexpect"
 version = "4.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "ptyprocess", marker = "sys_platform != 'win32'" },
+    { name = "ptyprocess" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/42/92/cc564bf6381ff43ce1f4d06852fc19a2f11d180f23dc32d9588bee2f149d/pexpect-4.9.0.tar.gz", hash = "sha256:ee7d41123f3c9911050ea2c2dac107568dc43b2d3b0c7557a33212c398ead30f", size = 166450, upload-time = "2023-11-25T09:07:26.339Z" }
 wheels = [
@@ -4285,8 +4290,8 @@ name = "secretstorage"
 version = "3.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cryptography", marker = "sys_platform != 'win32'" },
-    { name = "jeepney", marker = "sys_platform != 'win32'" },
+    { name = "cryptography" },
+    { name = "jeepney" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49a85eaff47340affa3bfa391ee9912a952a1faa68c7b/secretstorage-3.5.0.tar.gz", hash = "sha256:f04b8e4689cbce351744d5537bf6b1329c6fc68f91fa666f60a380edddcd11be", size = 19884, upload-time = "2025-11-23T19:02:53.191Z" }
 wheels = [

@@ -203,7 +203,10 @@ Each member stamps its own cost on the responses it serves.
 Providers map every SDK exception to a type in `types/llm_errors.py`
 (`CloudLLM._map_api_error`); these subclass the OpenAI SDK's error types, so
 `except openai.RateLimitError` also works. Retry and fallback act only on
-`LlmErrorTuple` — an unmapped exception is fatal.
+`LlmErrorTuple` — an unmapped exception is fatal. SDKs let the errors of their
+HTTP client (httpx, or aiohttp for Gemini) through while a reply streams, so
+those are mapped too: a connection that drops mid-reply is retried like any other
+connection error.
 
 | Hint (`classify_error`) | Errors | Retried |
 |---|---|---|
@@ -315,7 +318,8 @@ Subclass `CloudLLM` (a frozen dataclass) and:
    per-call keys under `extra_settings`), `_get_api_response`, `_get_api_stream`,
    `_convert_api_response`, `_convert_api_stream` (yield `LlmEvent`s ending in a
    terminal event carrying the full `Response`), and `_map_api_error` (map
-   *every* SDK exception, including content-filter detection).
+   *every* SDK exception, including content-filter detection, and the HTTP
+   client's own, with `_http_helpers.map_transport_error` for httpx).
 4. Add the class to `llm_providers/__init__.py`'s lazy map and, if it needs an
    SDK, an extra in `pyproject.toml`.
 
@@ -329,7 +333,7 @@ automatically (`CloudLLM.__init_subclass__`).
 2. A terminal stream event is emitted only after validation
    (`LLM.generate_response_stream`).
 3. Retry and fallback act only on `LlmErrorTuple`; providers must map every SDK
-   exception (`CloudLLM._map_api_error`).
+   and HTTP client exception (`CloudLLM._map_api_error`).
 4. `FallbackLLM` takes no `retry_policy`, `llm_settings` or `litellm_provider`.
 5. `platform` and `api_provider` are mutually exclusive; `platform_config`
    requires a `platform` (`CloudLLM._validate_platform`).

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import aiohttp
 import httpx
 from google.genai import errors as genai_errors
 
 from grasp_agents.llm_providers._http_helpers import (
     is_content_filter_message,
     is_context_window_message,
+    map_transport_error,
     parse_retry_after,
 )
 from grasp_agents.types.llm_errors import (
@@ -62,11 +64,14 @@ def map_api_error(err: Exception) -> LlmError | None:
     # over httpx whenever aiohttp is importable, and aiohttp enforces the client
     # timeout with a bare asyncio.TimeoutError (the builtin since 3.11), not an
     # httpx one — left unmapped that skips both retry and fallback.
-    if isinstance(err, httpx.TimeoutException | TimeoutError):
-        return LlmApiTimeoutError(request=httpx.Request(*_SYNTHETIC_REQUEST))
     if isinstance(err, httpx.TransportError):
+        return map_transport_error(err)
+    if isinstance(err, TimeoutError):
+        return LlmApiTimeoutError(request=httpx.Request(*_SYNTHETIC_REQUEST))
+    if isinstance(err, aiohttp.ClientConnectionError | aiohttp.ClientPayloadError):
         return LlmApiConnectionError(
-            message=str(err), request=httpx.Request(*_SYNTHETIC_REQUEST)
+            message=str(err) or type(err).__name__,
+            request=httpx.Request(*_SYNTHETIC_REQUEST),
         )
 
     if not isinstance(err, genai_errors.APIError):

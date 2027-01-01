@@ -13,6 +13,7 @@ install, forcing the synthesis path.
 
 from __future__ import annotations
 
+import aiohttp
 import httpx
 import pytest
 from google.genai import errors as genai_errors
@@ -141,11 +142,17 @@ class TestGeminiErrorMapping:
         assert isinstance(mapped, LlmApiTimeoutError)
 
     def test_aiohttp_server_timeout_subclass_maps(self):
-        aiohttp = pytest.importorskip("aiohttp")
-
         mapped = map_api_error(aiohttp.ServerTimeoutError())
 
         assert isinstance(mapped, LlmApiTimeoutError)
+
+    def test_aiohttp_dropped_connection_maps(self):
+        dropped = map_api_error(aiohttp.ClientPayloadError("not completed"))
+        reset = map_api_error(aiohttp.ClientOSError())
+
+        assert isinstance(dropped, LlmApiConnectionError)
+        assert isinstance(reset, LlmApiConnectionError)
+        assert str(reset) == "ClientOSError"
 
     def test_input_token_overflow_maps_to_context_window(self):
         # Gemini rejects an oversized prompt as a plain 400 INVALID_ARGUMENT.
